@@ -347,6 +347,43 @@
     margin-top:18px;
     min-height:16px;
   }
+
+  /* Spotify-Playlist */
+  .sp-panel{
+    background:var(--panel);
+    border:1px solid rgba(30,215,96,0.35);
+    border-radius:16px;
+    padding:16px 18px;
+    margin-bottom:20px;
+    box-shadow: 0 12px 40px rgba(0,0,0,0.3);
+  }
+  .sp-head{ display:flex; justify-content:space-between; align-items:baseline; gap:10px; flex-wrap:wrap; }
+  .sp-head b{ font-size:1.02rem; }
+  .sp-state{ font-size:0.8rem; color:var(--muted); }
+  .sp-state.ok{ color:#1ed760; }
+  .sp-info{ font-size:0.85rem; color:var(--muted); margin:8px 0 12px; line-height:1.5; }
+  .sp-row{ display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:10px; }
+  .sp-row input[type=text]{
+    flex:1; min-width:180px; padding:9px 10px; border-radius:8px; border:1px solid var(--line);
+    background:rgba(255,255,255,0.03); color:var(--text); font-family:'Space Grotesk', sans-serif; font-size:0.9rem;
+  }
+  .btn-small.sp{ background:#1ed760; color:#06240f; }
+  .btn-small:disabled{ opacity:0.45; cursor:default; transform:none; }
+  .sp-msg{ font-size:0.85rem; margin:6px 0 10px; min-height:1em; }
+  .sp-msg.err{ color:var(--neon); }
+  .sp-msg.good{ color:#1ed760; }
+  .sp-list{ display:flex; flex-direction:column; gap:6px; max-height:460px; overflow:auto; margin-top:6px; }
+  .sp-item{ display:flex; gap:10px; align-items:center; padding:7px 8px; border-radius:10px; background:rgba(255,255,255,0.03); border:1px solid var(--line); font-size:0.85rem; }
+  .sp-item input{ width:18px; height:18px; accent-color:#1ed760; flex:none; }
+  .sp-item img, .sp-item .noimg{ width:40px; height:40px; border-radius:6px; flex:none; object-fit:cover; background:rgba(255,255,255,0.06); }
+  .sp-item .txt{ flex:1; min-width:0; }
+  .sp-item .wish{ color:var(--muted); font-size:0.78rem; }
+  .sp-item .found{ font-weight:600; overflow-wrap:anywhere; }
+  .sp-item .tag{ font-size:0.72rem; padding:2px 7px; border-radius:999px; white-space:nowrap; flex:none; }
+  .tag.ok{ background:rgba(30,215,96,0.15); color:#1ed760; }
+  .tag.unsure{ background:rgba(255,207,92,0.15); color:var(--gold); }
+  .tag.none{ background:rgba(255,61,122,0.15); color:var(--neon); }
+  .tag.in{ background:rgba(77,227,255,0.12); color:var(--neon2); }
 </style>
 </head>
 <body>
@@ -387,6 +424,30 @@
     <label for="limitInput">Songs pro Person:</label>
     <input id="limitInput" type="number" min="1" max="50" value="3">
     <button class="btn-small" id="saveLimitBtn">Speichern</button>
+  </div>
+  <div class="sp-panel" id="spPanel">
+    <div class="sp-head"><b>🎧 Wünsche in eine Spotify-Playlist</b><span class="sp-state" id="spState">nicht verbunden</span></div>
+    <p class="sp-info" id="spInfo">Sucht alle Wünsche bei Spotify und legt sie in einer Playlist in deinem Spotify-Konto ab. Vorher siehst du eine Vorschau und kannst falsche Treffer abwählen. Später einfach nochmal drücken, dann kommen nur neue Wünsche dazu.</p>
+    <div class="sp-row" id="spConnectRow">
+      <button class="btn-small sp" id="spConnect">Mit Spotify verbinden</button>
+    </div>
+    <div id="spMain" style="display:none;">
+      <div class="sp-row">
+        <input type="text" id="spName" value="Peti wird 60 🎂" maxlength="100" aria-label="Name der Playlist">
+        <button class="btn-small sp" id="spSearch">🔎 Wünsche bei Spotify suchen</button>
+      </div>
+      <div class="sp-msg" id="spMsg"></div>
+      <div class="sp-row" id="spActions" style="display:none;">
+        <button class="btn-small sp" id="spAdd">✅ Ausgewählte in die Playlist</button>
+        <span class="sp-state" id="spCount"></span>
+      </div>
+      <div class="sp-list" id="spList"></div>
+      <div class="sp-row" style="margin-top:12px;">
+        <a class="btn-small secondary" id="spOpen" href="#" target="_blank" rel="noopener" style="display:none;text-decoration:none;">▶ Playlist in Spotify öffnen</a>
+        <button class="btn-small secondary" id="spNew" style="display:none;">Nächstes Mal neue Playlist anlegen</button>
+        <button class="btn-small secondary" id="spLogout">Spotify trennen</button>
+      </div>
+    </div>
   </div>
   <input class="filter-input" id="filterInput" type="text" placeholder="Nach Name oder Song filtern …" autocomplete="off">
   <div id="list"></div>
@@ -636,6 +697,313 @@
     }
   }
 
+  // ---------- Spotify-Playlist (Authorization Code mit PKCE, ohne Server) ----------
+  // Endpunkte nach den Spotify-Änderungen von 2026: POST /me/playlists, /playlists/{id}/items, Suche max. 10 Treffer.
+  const SPOTIFY_CLIENT_ID = "53f488e8f4cd4d788404de1ff4b9e95c";
+  const SP_SCOPES = 'playlist-modify-private playlist-modify-public playlist-read-private';
+  const SK = { token: 'adm_sp_token', verifier: 'adm_sp_verifier', state: 'adm_sp_state', playlist: 'adm_sp_playlist' };
+  const lsGet = (k) => { try{ return localStorage.getItem(k); }catch(e){ return null; } };
+  const lsSet = (k, v) => { try{ localStorage.setItem(k, v); }catch(e){} };
+  const lsDel = (k) => { try{ localStorage.removeItem(k); }catch(e){} };
+  const sp$ = (id) => document.getElementById(id);
+  let spToken = null;
+  try{ spToken = JSON.parse(lsGet(SK.token) || 'null'); }catch(e){ spToken = null; }
+  let spPlaylist = null;
+  try{ spPlaylist = JSON.parse(lsGet(SK.playlist) || 'null'); }catch(e){ spPlaylist = null; }
+  let spRows = [];   // Vorschau: {key, title, artist, wishers[], status, track}
+  let spBusy = false;
+
+  function spRedirect(){ return location.origin + location.pathname; }
+  function b64url(buf){ return btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
+  function randStr(n){
+    const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+    return Array.from(crypto.getRandomValues(new Uint8Array(n)), x => chars[x % chars.length]).join('');
+  }
+  function spMsg(text, cls){ const el = sp$('spMsg'); el.textContent = text || ''; el.className = 'sp-msg' + (cls ? ' ' + cls : ''); }
+
+  async function spLogin(){
+    if(!window.crypto || !crypto.subtle){ spMsg('Diese Seite muss über https laufen (online), damit die Spotify-Anmeldung klappt.', 'err'); sp$('spMain').style.display = 'block'; return; }
+    const verifier = randStr(64), state = randStr(16);
+    lsSet(SK.verifier, verifier); lsSet(SK.state, state);
+    const challenge = b64url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
+    const p = new URLSearchParams({ response_type: 'code', client_id: SPOTIFY_CLIENT_ID, scope: SP_SCOPES, code_challenge_method: 'S256', code_challenge: challenge, redirect_uri: spRedirect(), state });
+    location.href = 'https://accounts.spotify.com/authorize?' + p.toString();
+  }
+
+  async function spTokenRequest(params){
+    const res = await fetch('https://accounts.spotify.com/api/token', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(params) });
+    const data = await res.json().catch(() => ({}));
+    if(!res.ok || !data.access_token){ const err = new Error(data.error_description || data.error || ('HTTP ' + res.status)); err.code = data.error; throw err; }
+    spToken = { access: data.access_token, refresh: data.refresh_token || (spToken && spToken.refresh), exp: Date.now() + ((data.expires_in || 3600) - 60) * 1000 };
+    lsSet(SK.token, JSON.stringify(spToken));
+  }
+
+  async function spHandleCallback(){
+    const q = new URLSearchParams(location.search);
+    if(!q.has('code') && !q.has('error')) return;
+    try{ history.replaceState(null, '', location.pathname); }catch(e){}
+    if(q.get('error')){ spMsg(q.get('error') === 'access_denied' ? 'Spotify-Anmeldung abgebrochen.' : 'Spotify-Fehler: ' + q.get('error'), 'err'); return; }
+    if(q.get('state') !== lsGet(SK.state)){ spMsg('Anmeldung ungültig, bitte nochmal verbinden.', 'err'); return; }
+    try{
+      await spTokenRequest({ grant_type: 'authorization_code', code: q.get('code'), redirect_uri: spRedirect(), client_id: SPOTIFY_CLIENT_ID, code_verifier: lsGet(SK.verifier) || '' });
+      spMsg('Mit Spotify verbunden ✓', 'good');
+    }catch(e){
+      spMsg(/redirect/i.test(e.message) ? 'Spotify kennt diese Adresse noch nicht. Bitte ' + spRedirect() + ' in der Spotify-App als Redirect URI eintragen.' : 'Spotify-Fehler: ' + e.message, 'err');
+    }
+    lsDel(SK.verifier); lsDel(SK.state);
+  }
+
+  async function spAccess(){
+    if(!spToken) return null;
+    if(Date.now() < spToken.exp) return spToken.access;
+    if(!spToken.refresh) return null;
+    try{
+      await spTokenRequest({ grant_type: 'refresh_token', refresh_token: spToken.refresh, client_id: SPOTIFY_CLIENT_ID });
+      return spToken.access;
+    }catch(e){
+      if(e.code === 'invalid_grant' || e.code === 'invalid_client') spLogout('Spotify-Sitzung abgelaufen, bitte neu verbinden.');
+      return null;
+    }
+  }
+
+  function spLogout(message){
+    spToken = null; lsDel(SK.token); spRows = [];
+    spUi(); spMsg(message || '', message ? 'err' : '');
+  }
+
+  const spWait = (ms) => new Promise(r => setTimeout(r, ms));
+  async function spApi(path, opts, retry){
+    const access = await spAccess();
+    if(!access){ spLogout('Bitte (neu) mit Spotify verbinden.'); throw new Error('nicht verbunden'); }
+    const res = await fetch('https://api.spotify.com/v1' + path, Object.assign({}, opts, {
+      headers: Object.assign({ 'Authorization': 'Bearer ' + access }, opts && opts.body ? { 'Content-Type': 'application/json' } : {})
+    }));
+    if(res.status === 429 && (retry || 0) < 4){
+      await spWait((parseInt(res.headers.get('Retry-After'), 10) || 2) * 1000);
+      return spApi(path, opts, (retry || 0) + 1);
+    }
+    if(res.status === 401 && !retry){ spToken.exp = 0; return spApi(path, opts, 1); }
+    const data = res.status === 204 ? {} : await res.json().catch(() => ({}));
+    if(!res.ok){
+      const err = new Error((data.error && data.error.message) || ('HTTP ' + res.status));
+      err.status = res.status;
+      throw err;
+    }
+    return data;
+  }
+  function spErrText(e){
+    if(e.status === 403) return 'Spotify verweigert den Zugriff (403). Im Spotify-Dashboard bei der App unter „User Management“ dein Spotify-Konto eintragen. Dein Konto braucht Premium.';
+    return 'Spotify-Fehler: ' + e.message;
+  }
+
+  // Großzügiger Abgleich Wunsch <-> Spotify-Treffer (wie in der Jetzt-läuft-Anzeige)
+  function spNorm(s){
+    return (s || '').toLowerCase().replace(/ß/g, 'ss').normalize('NFD').replace(/[̀-ͯ]/g, '')
+      .replace(/\(.*?\)|\[.*?\]/g, ' ').replace(/\s[-–—]\s.*$/, ' ').replace(/\b(feat|ft|featuring)\b.*$/, ' ')
+      .replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ').trim().replace(/^the\s+/, '').replace(/\s+/g, ' ');
+  }
+  function spLev(a, b){
+    const m = a.length, n = b.length;
+    if(!m) return n; if(!n) return m;
+    let prev = Array.from({length:n+1}, (_, j) => j);
+    for(let i = 1; i <= m; i++){
+      const cur = [i];
+      for(let j = 1; j <= n; j++) cur[j] = Math.min(prev[j] + 1, cur[j-1] + 1, prev[j-1] + (a[i-1] === b[j-1] ? 0 : 1));
+      prev = cur;
+    }
+    return prev[n];
+  }
+  function spSim(a, b){
+    if(!a || !b) return 0;
+    if(a === b) return 1;
+    const s = a.length < b.length ? a : b, l = a.length < b.length ? b : a;
+    if(s.length >= 4 && (' ' + l + ' ').includes(' ' + s + ' ')) return 0.9;
+    return 1 - spLev(a, b) / l.length;
+  }
+  function spScore(wish, tr){
+    const ts = spSim(spNorm(wish.title), spNorm(tr.name));
+    const arts = (tr.artists || []).map(a => a.name);
+    const wa = spNorm(wish.artist);
+    let as = wa ? spSim(spNorm(arts.join(' and ')), wa) : 0;
+    arts.forEach(a => { as = Math.max(as, spSim(spNorm(a), wa)); });
+    return { ts, as, ok: ts >= 0.8 && (as >= 0.7 || !wa) };
+  }
+
+  async function spFind(wish){
+    const tries = [];
+    const t = wish.title.replace(/"/g, ''), a = (wish.artist || '').replace(/"/g, '');
+    if(a) tries.push('track:' + t + ' artist:' + a);
+    tries.push(a ? t + ' ' + a : t);
+    // Live-, Karaoke-, Remix- usw. Versionen nur nehmen, wenn sie ausdrücklich gewünscht sind
+    const SPECIAL = /\b(live|karaoke|instrumental|remix|mix|cover|acoustic|akustik|unplugged|edit|demo|sped up|slowed|tribute|made famous)\b/i;
+    const penalty = (tr) => (SPECIAL.test(tr.name) && !SPECIAL.test(wish.title) ? 1 : 0);
+    let best = null;
+    for(const q of tries){
+      const d = await spApi('/search?type=track&limit=10&q=' + encodeURIComponent(q));
+      const items = (d.tracks && d.tracks.items || []).filter(Boolean);
+      const good = items.filter(tr => spScore(wish, tr).ok);
+      if(good.length){
+        const pick = good.slice().sort((x, y) => penalty(x) - penalty(y))[0];
+        if(!penalty(pick) || q === tries[tries.length - 1]) return { status: 'ok', track: pick };
+        if(!best) best = pick;
+        continue;
+      }
+      for(const tr of items){
+        if(!best && spScore(wish, tr).ts >= 0.6) best = tr;
+      }
+      if(!best && items[0] && q === tries[tries.length - 1]) best = items[0];
+    }
+    return best ? { status: 'unsure', track: best } : { status: 'none', track: null };
+  }
+
+  async function spPlaylistUris(){
+    const uris = new Set();
+    if(!spPlaylist) return uris;
+    let path = '/playlists/' + encodeURIComponent(spPlaylist.id) + '/items?limit=50';
+    while(path){
+      let d;
+      try{ d = await spApi(path); }
+      catch(e){ if(e.status === 404){ spPlaylist = null; lsDel(SK.playlist); return uris; } throw e; }
+      (d.items || []).forEach(en => { const it = en && (en.item || en.track); if(it && it.uri) uris.add(it.uri); });
+      path = d.next ? d.next.replace('https://api.spotify.com/v1', '') : null;
+    }
+    return uris;
+  }
+
+  async function spSearchAll(){
+    if(spBusy) return;
+    if(!tracks.length){ spMsg('Noch keine Wünsche vorhanden.', 'err'); return; }
+    spBusy = true; spUi();
+    try{
+      // gleiche Wünsche zusammenfassen
+      const byKey = new Map();
+      tracks.slice().sort((x, y) => x.ts - y.ts).forEach(t => {
+        const key = spNorm(t.title) + '|' + spNorm(t.artist);
+        if(!byKey.has(key)) byKey.set(key, { key, title: (t.title || '').trim(), artist: (t.artist || '').trim(), wishers: [] });
+        const w = byKey.get(key);
+        if(t.guestName && !w.wishers.includes(t.guestName.trim())) w.wishers.push(t.guestName.trim());
+      });
+      const wishes = [...byKey.values()].filter(w => w.title);
+      spMsg('Prüfe die Playlist …');
+      const inList = await spPlaylistUris();
+      const seenUris = new Set();
+      spRows = [];
+      let i = 0;
+      for(const w of wishes){
+        i++;
+        spMsg('Suche bei Spotify … ' + i + ' / ' + wishes.length);
+        const r = await spFind(w);
+        const row = Object.assign({}, w, r);
+        if(row.track && inList.has(row.track.uri)) row.status = 'in';
+        else if(row.track && seenUris.has(row.track.uri)) row.status = 'dup';
+        if(row.track) seenUris.add(row.track.uri);
+        row.checked = row.status === 'ok';
+        spRows.push(row);
+        spRenderRows();
+        await spWait(80);
+      }
+      const n = (s) => spRows.filter(r => r.status === s).length;
+      const parts = [n('ok') + ' gefunden'];
+      if(n('unsure')) parts.push(n('unsure') + ' unsicher (bitte prüfen)');
+      if(n('none')) parts.push(n('none') + ' nicht gefunden');
+      if(n('in')) parts.push(n('in') + ' schon in der Playlist');
+      if(n('dup')) parts.push(n('dup') + ' doppelt');
+      spMsg(parts.join(' · '), 'good');
+    }catch(e){
+      if(e.message !== 'nicht verbunden') spMsg(spErrText(e), 'err');
+    }finally{
+      spBusy = false; spUi();
+    }
+  }
+
+  function spRenderRows(){
+    const tagFor = { ok: ['ok', 'gefunden'], unsure: ['unsure', 'unsicher'], none: ['none', 'nicht gefunden'], in: ['in', 'schon drin'], dup: ['in', 'doppelt'] };
+    sp$('spList').innerHTML = spRows.map((r, idx) => {
+      const tr = r.track;
+      const img = tr && tr.album && tr.album.images && tr.album.images.length ? tr.album.images[tr.album.images.length - 1].url : '';
+      const can = tr && (r.status === 'ok' || r.status === 'unsure');
+      const tg = tagFor[r.status];
+      return `<label class="sp-item">
+        <input type="checkbox" data-sp="${idx}" ${r.checked ? 'checked' : ''} ${can ? '' : 'disabled'}>
+        ${img ? `<img src="${escapeHtml(img)}" alt="">` : '<span class="noimg"></span>'}
+        <span class="txt">
+          <span class="found">${tr ? escapeHtml(tr.name) + ' – ' + escapeHtml((tr.artists || []).map(a => a.name).join(', ')) : '–'}</span><br>
+          <span class="wish">Wunsch: ${escapeHtml(r.title)}${r.artist ? ' – ' + escapeHtml(r.artist) : ''} · ${escapeHtml(r.wishers.join(', '))}</span>
+        </span>
+        <span class="tag ${tg[0]}">${tg[1]}</span>
+      </label>`;
+    }).join('');
+    sp$('spList').querySelectorAll('[data-sp]').forEach(cb => cb.addEventListener('change', () => {
+      spRows[+cb.dataset.sp].checked = cb.checked; spUi();
+    }));
+    spUi();
+  }
+
+  async function spAddSelected(){
+    if(spBusy) return;
+    const uris = [...new Set(spRows.filter(r => r.checked && r.track).map(r => r.track.uri))];
+    if(!uris.length){ spMsg('Nichts ausgewählt.', 'err'); return; }
+    spBusy = true; spUi();
+    try{
+      if(spPlaylist){
+        try{ await spApi('/playlists/' + encodeURIComponent(spPlaylist.id) + '/items?limit=1'); }
+        catch(e){ if(e.status === 404){ spPlaylist = null; lsDel(SK.playlist); } else throw e; }
+      }
+      if(!spPlaylist){
+        spMsg('Lege Playlist an …');
+        const name = sp$('spName').value.trim() || 'Peti wird 60 🎂';
+        const pl = await spApi('/me/playlists', { method: 'POST', body: JSON.stringify({ name, public: false, description: 'Songwünsche der Gäste' }) });
+        spPlaylist = { id: pl.id, url: (pl.external_urls && pl.external_urls.spotify) || ('https://open.spotify.com/playlist/' + pl.id), name: pl.name || name };
+        lsSet(SK.playlist, JSON.stringify(spPlaylist));
+      }
+      for(let i = 0; i < uris.length; i += 100){
+        spMsg('Übertrage Songs … ' + Math.min(i + 100, uris.length) + ' / ' + uris.length);
+        await spApi('/playlists/' + encodeURIComponent(spPlaylist.id) + '/items', { method: 'POST', body: JSON.stringify({ uris: uris.slice(i, i + 100) }) });
+      }
+      spRows.forEach(r => { if(r.checked && r.track){ r.status = 'in'; r.checked = false; } });
+      spRenderRows();
+      spMsg(uris.length + (uris.length === 1 ? ' Song' : ' Songs') + ' in „' + spPlaylist.name + '“ übertragen ✓', 'good');
+    }catch(e){
+      if(e.message !== 'nicht verbunden') spMsg(spErrText(e), 'err');
+    }finally{
+      spBusy = false; spUi();
+    }
+  }
+
+  function spUi(){
+    const on = !!spToken;
+    sp$('spConnectRow').style.display = on ? 'none' : 'flex';
+    sp$('spMain').style.display = on ? 'block' : (sp$('spMsg').textContent ? 'block' : 'none');
+    sp$('spState').textContent = on ? 'verbunden' : 'nicht verbunden';
+    sp$('spState').className = 'sp-state' + (on ? ' ok' : '');
+    sp$('spSearch').disabled = spBusy || !on;
+    sp$('spSearch').style.display = on ? '' : 'none';
+    sp$('spLogout').style.display = on ? '' : 'none';
+    const sel = spRows.filter(r => r.checked && r.track).length;
+    sp$('spActions').style.display = on && spRows.length ? 'flex' : 'none';
+    sp$('spAdd').disabled = spBusy || !sel;
+    sp$('spCount').textContent = sel + ' ausgewählt';
+    sp$('spOpen').style.display = spPlaylist ? '' : 'none';
+    if(spPlaylist){ sp$('spOpen').href = spPlaylist.url; sp$('spOpen').textContent = '▶ „' + spPlaylist.name + '“ in Spotify öffnen'; }
+    sp$('spNew').style.display = spPlaylist && on ? '' : 'none';
+    sp$('spName').disabled = !!spPlaylist;
+    if(spPlaylist) sp$('spName').value = spPlaylist.name;
+  }
+
+  sp$('spConnect').addEventListener('click', spLogin);
+  sp$('spSearch').addEventListener('click', spSearchAll);
+  sp$('spAdd').addEventListener('click', spAddSelected);
+  sp$('spLogout').addEventListener('click', () => { if(confirm('Spotify-Verbindung auf diesem Gerät trennen? Die Playlist in Spotify bleibt erhalten.')) spLogout(); });
+  sp$('spNew').addEventListener('click', () => {
+    if(!confirm('Beim nächsten Übertragen eine neue Playlist anlegen? Die bisherige bleibt in Spotify erhalten.')) return;
+    spPlaylist = null; lsDel(SK.playlist); spRows.forEach(r => { if(r.status === 'in' && r.track){ r.status = 'ok'; r.checked = true; } }); spRenderRows();
+  });
+
+  async function spInit(){
+    await spHandleCallback();
+    spUi();
+  }
+
   // --- Code gate ---
   const ADMIN_CODE = '1234';
   const codeGate = document.getElementById('codeGate');
@@ -647,9 +1015,8 @@
     const entered = digitInputs.map(inp => inp.value).join('');
     if(entered.length < 4) return;
     if(entered === ADMIN_CODE){
-      codeGate.style.display = 'none';
-      adminContent.style.display = 'block';
-      startAblyConnection();
+      try{ sessionStorage.setItem('adm_ok', '1'); }catch(e){}
+      unlock();
     }else{
       codeError.textContent = 'Falscher Code.';
       digitInputs.forEach(inp => { inp.value = ''; inp.style.outline = '2px solid var(--clay)'; });
@@ -674,7 +1041,18 @@
     });
   });
 
-  digitInputs[0].focus();
+  function unlock(){
+    codeGate.style.display = 'none';
+    adminContent.style.display = 'block';
+    startAblyConnection();
+    spInit();
+  }
+
+  // Nach der Rückkehr von Spotify (gleicher Tab) nicht erneut nach dem Code fragen
+  let unlocked = false;
+  try{ unlocked = sessionStorage.getItem('adm_ok') === '1'; }catch(e){}
+  if(unlocked) unlock();
+  else digitInputs[0].focus();
 })();
 </script>
 </body>
