@@ -72,6 +72,7 @@
     const channel = ably.channels.get(channelName);
     const snapChannel = ably.channels.get(channelName + SNAP_SUFFIX, { params: { rewind: '1' } });
     let ready = false, snapTimer = null, bestSnapCount = -1;
+    let firstSnapTs = 0; // Zeitstempel des ersten Stands, der beim Laden ankam (0 = keiner)
 
     function valid(n, d){
       if(!d || typeof d !== 'object') return false;
@@ -140,11 +141,17 @@
     const snapLoaded = new Promise((resolve) => {
       let done = false;
       const finish = () => { if(!done){ done = true; resolve(); } };
-      snapChannel.subscribe('stand', (msg) => { handleSnapshot(msg.data).then(finish); });
+      snapChannel.subscribe('stand', (msg) => {
+        if(!done && !firstSnapTs) firstSnapTs = msg.timestamp || Date.now();
+        handleSnapshot(msg.data).then(finish);
+      });
       snapChannel.attach((err) => {
         if(err) return finish();
         snapChannel.history({ limit: 1 }, (e, page) => {
-          if(!e && page && page.items[0]) handleSnapshot(page.items[0].data).then(finish);
+          if(!e && page && page.items[0]){
+            if(!done && !firstSnapTs) firstSnapTs = page.items[0].timestamp || Date.now();
+            handleSnapshot(page.items[0].data).then(finish);
+          }
         });
       });
       setTimeout(finish, 3500);
@@ -181,7 +188,9 @@
       has(name, data){
         return valid(name, data) && events.has(keyOf(name, data));
       },
-      get isReady(){ return ready; }
+      get isReady(){ return ready; },
+      // Zeitpunkt des gespeicherten Stands, der beim Laden ankam (0 = keiner gefunden)
+      get loadedSnapshotTs(){ return firstSnapTs; }
     };
   };
 })();

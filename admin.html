@@ -441,7 +441,7 @@
 </header>
 
 <main>
-  <div class="persist-warn" id="persistWarn" style="display:none;">⚠️ <b>Ably speichert die Wünsche nicht dauerhaft.</b> Wünsche, die ankommen, während diese Seite geschlossen ist, gehen nach 2 Minuten verloren (die E-Mails kommen trotzdem). Bitte im Ably-Dashboard die Channel Rule für <code>playlist-geburtstag-2026</code> mit „Persist last message“ und „Persist all messages“ anlegen. Anleitung: Gastgeber-FAQ → Admin-Ansicht. Fehlende Wünsche kannst du unten unter „Wunsch von Hand eintragen“ aus den E-Mails übernehmen.</div>
+  <div class="persist-warn" id="persistWarn" style="display:none;">⚠️ <b>Ably speichert die Wünsche nicht dauerhaft.</b> Wünsche, die ankommen, während diese Seite geschlossen ist, gehen nach 2 Minuten verloren (die E-Mails kommen trotzdem). Bitte im Ably-Dashboard die Channel Rule für <code>playlist-geburtstag-2026</code> mit „Persist last message“ anlegen. Anleitung: Gastgeber-FAQ → Admin-Ansicht. Fehlende Wünsche kannst du unten unter „Wunsch von Hand eintragen“ aus den E-Mails übernehmen.</div>
   <div class="toolbar">
     <div class="status-bar" id="statusBar">verbinde …</div>
     <div class="summary" id="summary"></div>
@@ -498,7 +498,7 @@
 </div>
 
 <script src="https://cdn.ably.com/lib/ably.min-1.js"></script>
-<script src="wunsch-sync.js?v=20261121"></script>
+<script src="wunsch-sync.js?v=20261218b"></script>
 <script>
 (function(){
   const ABLY_KEY = "IUC-Ig.qxmWMQ:chvGoEpWoIoa1DjOt7o2TM5FLzKUhlJqAJTGXAY8ECs";
@@ -794,22 +794,17 @@
       onError(){
         statusBar.textContent = 'Konnte keine Verbindung zum Kanal herstellen';
       },
-      onReady(){ checkPersistence(); setTimeout(checkPersistence, 190000); }
+      onReady: checkPersistence
     });
   }
 
   // Ohne Channel Rule hebt Ably auch den gesicherten Stand nur 2 Minuten auf.
-  // Kennt dieses Gerät Wünsche, ist der Stand-Kanal aber leer, fehlt die Regel.
-  // Ein Stand, der älter als 2,5 Minuten ist, beweist dagegen, dass die Regel wirkt.
+  // Kennt dieses Gerät Wünsche, kam beim Laden aber kein gespeicherter Stand an, fehlt die Regel.
+  // (Ein Stand, der älter als 2,5 Minuten ist, beweist dagegen, dass "Persist last message" wirkt.)
   function checkPersistence(){
-    if(!tracks.length) return;
-    ably.channels.get(CHANNEL_NAME + ':stand').history({ limit: 1 }, (err, page) => {
-      if(err || !page) return;
-      const warn = document.getElementById('persistWarn');
-      const item = page.items[0];
-      if(!item) warn.style.display = 'block';
-      else if(Date.now() - item.timestamp > 150000) warn.style.display = 'none';
-    });
+    if(!tracks.length || !sync) return;
+    const ts = sync.loadedSnapshotTs;
+    document.getElementById('persistWarn').style.display = !ts ? 'block' : 'none';
   }
 
   render();
