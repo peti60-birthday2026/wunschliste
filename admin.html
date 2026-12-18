@@ -348,6 +348,31 @@
     min-height:16px;
   }
 
+  /* Wunsch von Hand */
+  .add-panel{
+    background:var(--panel); border:1px solid var(--line); border-radius:16px; padding:0 18px; margin-bottom:20px;
+    box-shadow: 0 12px 40px rgba(0,0,0,0.3);
+  }
+  .add-panel summary{ cursor:pointer; padding:15px 0; font-weight:600; list-style:none; }
+  .add-panel summary::-webkit-details-marker{ display:none; }
+  .add-panel summary::after{ content:' ▾'; color:var(--muted); }
+  .add-panel[open] summary::after{ content:' ▴'; }
+  .add-panel .inner{ padding-bottom:16px; }
+  .add-panel .grid{ display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  @media (max-width:520px){ .add-panel .grid{ grid-template-columns:1fr; } }
+  .add-panel input[type=text], .add-panel textarea{
+    width:100%; padding:10px 11px; border-radius:8px; border:1px solid var(--line); background:rgba(255,255,255,0.03);
+    color:var(--text); font-family:'Space Grotesk', sans-serif; font-size:0.92rem;
+  }
+  .add-panel textarea{ min-height:110px; resize:vertical; }
+  .add-panel .full{ grid-column:1 / -1; }
+  .add-panel h4{ margin:16px 0 6px; font-size:0.9rem; }
+  .add-panel .hint{ font-size:0.8rem; color:var(--muted); margin:0 0 8px; line-height:1.45; }
+  .add-msg{ font-size:0.85rem; margin-top:8px; min-height:1em; white-space:pre-line; }
+  .add-msg.ok{ color:#3ee08f; } .add-msg.err{ color:var(--neon); }
+  .manual-tag{ font-size:0.7rem; color:var(--muted); border:1px solid var(--line); border-radius:999px; padding:1px 6px; margin-left:6px; }
+  .persist-warn{ background:rgba(255,61,122,0.1); border:1px solid rgba(255,61,122,0.4); border-radius:12px; padding:12px 14px; margin-bottom:16px; font-size:0.85rem; line-height:1.5; }
+
   /* Spotify-Playlist */
   .sp-panel{
     background:var(--panel);
@@ -416,6 +441,7 @@
 </header>
 
 <main>
+  <div class="persist-warn" id="persistWarn" style="display:none;">⚠️ <b>Ably speichert die Wünsche nicht dauerhaft.</b> Wünsche, die ankommen, während diese Seite geschlossen ist, gehen nach 2 Minuten verloren (die E-Mails kommen trotzdem). Bitte im Ably-Dashboard die Channel Rule für <code>playlist-geburtstag-2026</code> mit „Persist last message“ und „Persist all messages“ anlegen. Anleitung: Gastgeber-FAQ → Admin-Ansicht. Fehlende Wünsche kannst du unten unter „Wunsch von Hand eintragen“ aus den E-Mails übernehmen.</div>
   <div class="toolbar">
     <div class="status-bar" id="statusBar">verbinde …</div>
     <div class="summary" id="summary"></div>
@@ -425,6 +451,23 @@
     <input id="limitInput" type="number" min="1" max="50" value="3">
     <button class="btn-small" id="saveLimitBtn">Speichern</button>
   </div>
+  <details class="add-panel" id="addPanel">
+    <summary>➕ Wunsch von Hand eintragen</summary>
+    <div class="inner">
+      <div class="grid">
+        <input type="text" id="addName" class="full" placeholder="Name des Gastes" list="guestNames" autocomplete="off" maxlength="60">
+        <datalist id="guestNames"></datalist>
+        <input type="text" id="addTitle" placeholder="Songtitel" autocomplete="off" maxlength="120">
+        <input type="text" id="addArtist" placeholder="Künstler" autocomplete="off" maxlength="120">
+      </div>
+      <div class="sp-row" style="margin-top:10px;"><button class="btn-small" id="addBtn">Eintragen</button></div>
+      <h4>📧 Aus E-Mails übernehmen</h4>
+      <p class="hint">Den Text einer oder mehrerer Wunsch-Mails hier hineinkopieren (die Zeilen „Titel:“, „Künstler:“, „Von:“ reichen). Alternativ eine Zeile pro Wunsch: <code>Name; Titel; Künstler</code>. Schon vorhandene Wünsche werden übersprungen.</p>
+      <textarea id="addPaste" placeholder="Titel: Dancing Queen&#10;Künstler: ABBA&#10;Von: Anna"></textarea>
+      <div class="sp-row" style="margin-top:10px;"><button class="btn-small" id="addPasteBtn">Wünsche erkennen &amp; eintragen</button></div>
+      <div class="add-msg" id="addMsg"></div>
+    </div>
+  </details>
   <div class="sp-panel" id="spPanel">
     <div class="sp-head"><b>🎧 Wünsche in eine Spotify-Playlist</b><span class="sp-state" id="spState">nicht verbunden</span></div>
     <p class="sp-info" id="spInfo">Sucht alle Wünsche bei Spotify und legt sie in einer Playlist in deinem Spotify-Konto ab. Vorher siehst du eine Vorschau und kannst falsche Treffer abwählen. Später einfach nochmal drücken, dann kommen nur neue Wünsche dazu.</p>
@@ -576,6 +619,15 @@
       return `
         <div class="guest-group" data-namekey="${escapeHtml(key)}">
           <h3>${escapeHtml(group.displayName)} <span class="count">${items.length} / ${effectiveLimit} Songs</span></h3>
+          ${items.map(t => `
+            <div class="track">
+              <div class="disc" aria-hidden="true"></div>
+              <div class="info">
+                <div class="title">${escapeHtml(t.title)}${t.manual ? '<span class="manual-tag">von Hand</span>' : ''}</div>
+                <div class="artist">${escapeHtml(t.artist)}</div>
+              </div>
+            </div>
+          `).join('')}
           <div class="guest-meta">
             Aktuelle PIN: <span class="pin-pill">${escapeHtml(currentPin || '—')}</span>
           </div>
@@ -643,7 +695,76 @@
     if(tracks.some(t => t.id === track.id)) return;
     tracks.push(track);
     render();
+    fillGuestNames();
   }
+
+  // ---------- Wunsch von Hand / aus E-Mails ----------
+  const addMsg = document.getElementById('addMsg');
+  function setAddMsg(text, cls){ addMsg.textContent = text || ''; addMsg.className = 'add-msg' + (cls ? ' ' + cls : ''); }
+  function looseKey(s){ return (s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, ' ').trim(); }
+  function fillGuestNames(){
+    const names = [...new Map(tracks.filter(t => t.guestName).map(t => [nameKey(t.guestName), t.guestName.trim()])).values()].sort((a, b) => a.localeCompare(b));
+    const dl = document.getElementById('guestNames');
+    const html = names.map(n => `<option value="${escapeHtml(n)}"></option>`).join('');
+    if(dl.innerHTML !== html) dl.innerHTML = html;
+  }
+  // Gibt 'ok', 'dup' oder 'err' zurück
+  function addManual(name, title, artist){
+    name = (name || '').trim(); title = (title || '').trim(); artist = (artist || '').trim();
+    if(!name || !title) return 'err';
+    const k = nameKey(name) + '|' + looseKey(title) + '|' + looseKey(artist);
+    if(tracks.some(t => nameKey(t.guestName) + '|' + looseKey(t.title) + '|' + looseKey(t.artist) === k)) return 'dup';
+    // Gleiche Schreibweise und PIN wie der vorhandene Gast, damit der Wunsch bei ihm mitzählt
+    const known = tracks.filter(t => nameKey(t.guestName) === nameKey(name)).sort((a, b) => a.ts - b.ts)[0];
+    const track = {
+      id: 'trk_' + Math.random().toString(36).slice(2, 10) + '_' + Date.now(),
+      title, artist,
+      ts: Date.now(),
+      guestName: known ? known.guestName : name,
+      guestPin: known ? getCurrentPinFor(known.guestName, known.guestPin) : '',
+      manual: true
+    };
+    addTrackLocally(track);
+    if(sync) sync.publish('new-track', track);
+    return 'ok';
+  }
+  document.getElementById('addBtn').addEventListener('click', () => {
+    if(!sync){ setAddMsg('Noch nicht verbunden, bitte kurz warten.', 'err'); return; }
+    const n = document.getElementById('addName'), ti = document.getElementById('addTitle'), ar = document.getElementById('addArtist');
+    if(!n.value.trim() || !ti.value.trim()){ setAddMsg('Bitte mindestens Name und Songtitel eintragen.', 'err'); return; }
+    const r = addManual(n.value, ti.value, ar.value);
+    if(r === 'dup'){ setAddMsg('Diesen Wunsch gibt es schon.', 'err'); return; }
+    setAddMsg('✓ „' + ti.value.trim() + '“ für ' + n.value.trim() + ' eingetragen.', 'ok');
+    ti.value = ''; ar.value = ''; ti.focus();
+  });
+  function parseWishText(text){
+    const found = [];
+    const re = /Titel:\s*(.+?)\s*[\r\n]+\s*K(?:ü|ue)nstler:\s*(.*?)\s*[\r\n]+\s*Von:\s*(.+?)\s*(?:[\r\n]|$)/gi;
+    let m;
+    while((m = re.exec(text))) found.push({ title: m[1], artist: m[2], name: m[3] });
+    if(!found.length){
+      text.split(/\r?\n/).forEach(line => {
+        const p = line.split(/\s*[;\t]\s*/);
+        if(p.length >= 2 && p[0].trim() && p[1].trim()) found.push({ name: p[0], title: p[1], artist: p[2] || '' });
+      });
+    }
+    return found;
+  }
+  document.getElementById('addPasteBtn').addEventListener('click', () => {
+    if(!sync){ setAddMsg('Noch nicht verbunden, bitte kurz warten.', 'err'); return; }
+    const ta = document.getElementById('addPaste');
+    const list = parseWishText(ta.value);
+    if(!list.length){ setAddMsg('Keine Wünsche erkannt. Es braucht die Zeilen „Titel:“, „Künstler:“ und „Von:“ oder „Name; Titel; Künstler“.', 'err'); return; }
+    let ok = 0, dup = 0;
+    const lines = [];
+    list.forEach(w => {
+      const r = addManual(w.name, w.title, w.artist);
+      if(r === 'ok'){ ok++; lines.push('✓ ' + w.name.trim() + ': ' + w.title.trim() + (w.artist.trim() ? ' – ' + w.artist.trim() : '')); }
+      else if(r === 'dup') dup++;
+    });
+    setAddMsg(ok + (ok === 1 ? ' Wunsch' : ' Wünsche') + ' eingetragen' + (dup ? ', ' + dup + ' schon vorhanden' : '') + '.' + (lines.length ? '\n' + lines.join('\n') : ''), ok ? 'ok' : 'err');
+    if(ok) ta.value = '';
+  });
 
   function initAbly(){
     try{
@@ -672,7 +793,22 @@
       },
       onError(){
         statusBar.textContent = 'Konnte keine Verbindung zum Kanal herstellen';
-      }
+      },
+      onReady(){ checkPersistence(); setTimeout(checkPersistence, 190000); }
+    });
+  }
+
+  // Ohne Channel Rule hebt Ably auch den gesicherten Stand nur 2 Minuten auf.
+  // Kennt dieses Gerät Wünsche, ist der Stand-Kanal aber leer, fehlt die Regel.
+  // Ein Stand, der älter als 2,5 Minuten ist, beweist dagegen, dass die Regel wirkt.
+  function checkPersistence(){
+    if(!tracks.length) return;
+    ably.channels.get(CHANNEL_NAME + ':stand').history({ limit: 1 }, (err, page) => {
+      if(err || !page) return;
+      const warn = document.getElementById('persistWarn');
+      const item = page.items[0];
+      if(!item) warn.style.display = 'block';
+      else if(Date.now() - item.timestamp > 150000) warn.style.display = 'none';
     });
   }
 
