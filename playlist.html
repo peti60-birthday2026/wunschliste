@@ -288,11 +288,11 @@
 
     <div class="panel" id="wishPanel">
       <form id="wishForm">
-        <label for="titleInput">Songtitel</label>
-        <input id="titleInput" name="title" type="text" placeholder="z. B. Blinding Lights" maxlength="120" autocomplete="off" required>
+        <label for="titleInput">Songtitel <span style="opacity:.6;font-weight:400">(Titel oder Künstler reicht)</span></label>
+        <input id="titleInput" name="title" type="text" placeholder="z. B. Blinding Lights" maxlength="120" autocomplete="off">
 
         <label for="artistInput">Künstler</label>
-        <input id="artistInput" name="artist" type="text" placeholder="z. B. The Weeknd" maxlength="120" autocomplete="off" required>
+        <input id="artistInput" name="artist" type="text" placeholder="z. B. The Weeknd" maxlength="120" autocomplete="off">
 
         <button class="send" id="sendBtn" type="submit">Wunsch senden</button>
         <div class="status" id="statusMsg"></div>
@@ -581,8 +581,8 @@
     const title = titleInput.value.trim();
     const artist = artistInput.value.trim();
 
-    if(!title || !artist){
-      statusMsg.textContent = 'Bitte Songtitel und Künstler ausfüllen.';
+    if(!title && !artist){
+      statusMsg.textContent = 'Bitte einen Songtitel oder einen Künstler eintragen.';
       statusMsg.className = 'status err';
       return;
     }
@@ -620,7 +620,7 @@
     // 2) Also send via Web3Forms mail
     const payload = {
       access_key: ACCESS_KEY,
-      subject: `Neuer Songwunsch: ${title} – ${artist}`,
+      subject: `Neuer Songwunsch: ${[title, artist].filter(Boolean).join(' – ')}`,
       from_name: name,
       title: title,
       artist: artist,

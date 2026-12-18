@@ -462,7 +462,7 @@
       </div>
       <div class="sp-row" style="margin-top:10px;"><button class="btn-small" id="addBtn">Eintragen</button></div>
       <h4>📧 Aus E-Mails übernehmen</h4>
-      <p class="hint">Den Text einer oder mehrerer Wunsch-Mails hier hineinkopieren (die Zeilen „Titel:“, „Künstler:“, „Von:“ reichen). Alternativ eine Zeile pro Wunsch: <code>Name; Titel; Künstler</code>. Schon vorhandene Wünsche werden übersprungen.</p>
+      <p class="hint">Den Text einer oder mehrerer Wunsch-Mails hier hineinkopieren (die Zeilen „Titel:“, „Künstler:“, „Von:“ reichen). Alternativ eine Zeile pro Wunsch: <code>Name; Titel; Künstler</code>. Es reicht, wenn eines davon ausgefüllt ist. Schon vorhandene Wünsche werden übersprungen.</p>
       <textarea id="addPaste" placeholder="Titel: Dancing Queen&#10;Künstler: ABBA&#10;Von: Anna"></textarea>
       <div class="sp-row" style="margin-top:10px;"><button class="btn-small" id="addPasteBtn">Wünsche erkennen &amp; eintragen</button></div>
       <div class="add-msg" id="addMsg"></div>
@@ -623,7 +623,7 @@
             <div class="track">
               <div class="disc" aria-hidden="true"></div>
               <div class="info">
-                <div class="title">${escapeHtml(t.title)}${t.manual ? '<span class="manual-tag">von Hand</span>' : ''}</div>
+                <div class="title">${t.title ? escapeHtml(t.title) : '<span style="opacity:.55">(ohne Titel)</span>'}${t.manual ? '<span class="manual-tag">von Hand</span>' : ''}</div>
                 <div class="artist">${escapeHtml(t.artist)}</div>
               </div>
             </div>
@@ -711,7 +711,7 @@
   // Gibt 'ok', 'dup' oder 'err' zurück
   function addManual(name, title, artist){
     name = (name || '').trim(); title = (title || '').trim(); artist = (artist || '').trim();
-    if(!name || !title) return 'err';
+    if(!name && !title && !artist) return 'err';
     const k = nameKey(name) + '|' + looseKey(title) + '|' + looseKey(artist);
     if(tracks.some(t => nameKey(t.guestName) + '|' + looseKey(t.title) + '|' + looseKey(t.artist) === k)) return 'dup';
     // Gleiche Schreibweise und PIN wie der vorhandene Gast, damit der Wunsch bei ihm mitzählt
@@ -731,21 +731,24 @@
   document.getElementById('addBtn').addEventListener('click', () => {
     if(!sync){ setAddMsg('Noch nicht verbunden, bitte kurz warten.', 'err'); return; }
     const n = document.getElementById('addName'), ti = document.getElementById('addTitle'), ar = document.getElementById('addArtist');
-    if(!n.value.trim() || !ti.value.trim()){ setAddMsg('Bitte mindestens Name und Songtitel eintragen.', 'err'); return; }
+    if(!n.value.trim() && !ti.value.trim() && !ar.value.trim()){ setAddMsg('Bitte mindestens ein Feld ausfüllen: Name, Songtitel oder Künstler.', 'err'); return; }
     const r = addManual(n.value, ti.value, ar.value);
     if(r === 'dup'){ setAddMsg('Diesen Wunsch gibt es schon.', 'err'); return; }
-    setAddMsg('✓ „' + ti.value.trim() + '“ für ' + n.value.trim() + ' eingetragen.', 'ok');
+    const what = [ti.value.trim(), ar.value.trim()].filter(Boolean).join(' – ') || 'Wunsch';
+    setAddMsg('✓ ' + what + (n.value.trim() ? ' für ' + n.value.trim() : '') + ' eingetragen.', 'ok');
     ti.value = ''; ar.value = ''; ti.focus();
   });
   function parseWishText(text){
     const found = [];
-    const re = /Titel:\s*(.+?)\s*[\r\n]+\s*K(?:ü|ue)nstler:\s*(.*?)\s*[\r\n]+\s*Von:\s*(.+?)\s*(?:[\r\n]|$)/gi;
+    const re = /Titel:[ \t]*(.*?)[ \t]*\r?\n\s*K(?:ü|ue)nstler:[ \t]*(.*?)[ \t]*\r?\n\s*Von:[ \t]*(.*?)[ \t]*(?:\r?\n|$)/gi;
     let m;
-    while((m = re.exec(text))) found.push({ title: m[1], artist: m[2], name: m[3] });
+    while((m = re.exec(text))){ if(m[1] || m[2] || m[3]) found.push({ title: m[1], artist: m[2], name: m[3] }); }
     if(!found.length){
       text.split(/\r?\n/).forEach(line => {
+        if(!line.includes(';') && !line.includes('\t')) return;
         const p = line.split(/\s*[;\t]\s*/);
-        if(p.length >= 2 && p[0].trim() && p[1].trim()) found.push({ name: p[0], title: p[1], artist: p[2] || '' });
+        const w = { name: p[0] || '', title: p[1] || '', artist: p[2] || '' };
+        if(w.name.trim() || w.title.trim() || w.artist.trim()) found.push(w);
       });
     }
     return found;
@@ -759,7 +762,7 @@
     const lines = [];
     list.forEach(w => {
       const r = addManual(w.name, w.title, w.artist);
-      if(r === 'ok'){ ok++; lines.push('✓ ' + w.name.trim() + ': ' + w.title.trim() + (w.artist.trim() ? ' – ' + w.artist.trim() : '')); }
+      if(r === 'ok'){ ok++; lines.push('✓ ' + (w.name.trim() || 'ohne Name') + ': ' + ([w.title.trim(), w.artist.trim()].filter(Boolean).join(' – ') || '–')); }
       else if(r === 'dup') dup++;
     });
     setAddMsg(ok + (ok === 1 ? ' Wunsch' : ' Wünsche') + ' eingetragen' + (dup ? ', ' + dup + ' schon vorhanden' : '') + '.' + (lines.length ? '\n' + lines.join('\n') : ''), ok ? 'ok' : 'err');
@@ -962,7 +965,14 @@
 
   async function spFind(wish){
     const tries = [];
-    const t = wish.title.replace(/"/g, ''), a = (wish.artist || '').replace(/"/g, '');
+    const t = (wish.title || '').replace(/"/g, ''), a = (wish.artist || '').replace(/"/g, '');
+    if(!t){
+      // Nur ein Künstler gewünscht: bekanntesten Song vorschlagen, zum Prüfen als „unsicher“
+      const d = await spApi('/search?type=track&limit=10&q=' + encodeURIComponent('artist:' + a));
+      const items = (d.tracks && d.tracks.items || []).filter(Boolean);
+      const pick = items.find(tr => (tr.artists || []).some(x => spSim(spNorm(x.name), spNorm(a)) >= 0.7)) || items[0];
+      return pick ? { status: 'unsure', track: pick } : { status: 'none', track: null };
+    }
     if(a) tries.push('track:' + t + ' artist:' + a);
     tries.push(a ? t + ' ' + a : t);
     // Live-, Karaoke-, Remix- usw. Versionen nur nehmen, wenn sie ausdrücklich gewünscht sind
@@ -1014,7 +1024,7 @@
         const w = byKey.get(key);
         if(t.guestName && !w.wishers.includes(t.guestName.trim())) w.wishers.push(t.guestName.trim());
       });
-      const wishes = [...byKey.values()].filter(w => w.title);
+      const wishes = [...byKey.values()].filter(w => w.title || w.artist);
       spMsg('Prüfe die Playlist …');
       const inList = await spPlaylistUris();
       const seenUris = new Set();
