@@ -699,7 +699,7 @@
 
   // ---------- Spotify-Playlist (Authorization Code mit PKCE, ohne Server) ----------
   // Endpunkte nach den Spotify-Änderungen von 2026: POST /me/playlists, /playlists/{id}/items, Suche max. 10 Treffer.
-  const SPOTIFY_CLIENT_ID = "53f488e8f4cd4d788404de1ff4b9e95c";
+  const SPOTIFY_CLIENT_ID = "365cb06d341543258f7c0a8103d64e6c";
   const SP_SCOPES = 'playlist-modify-private playlist-modify-public playlist-read-private';
   const SK = { token: 'adm_sp_token', verifier: 'adm_sp_verifier', state: 'adm_sp_state', playlist: 'adm_sp_playlist' };
   const lsGet = (k) => { try{ return localStorage.getItem(k); }catch(e){ return null; } };
