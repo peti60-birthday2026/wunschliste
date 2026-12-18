@@ -462,7 +462,7 @@
       </div>
       <div class="sp-row" style="margin-top:10px;"><button class="btn-small" id="addBtn">Eintragen</button></div>
       <h4>📧 Aus E-Mails übernehmen</h4>
-      <p class="hint">Den Text einer oder mehrerer Wunsch-Mails hier hineinkopieren (die Zeilen „Titel:“, „Künstler:“, „Von:“ reichen). Alternativ eine Zeile pro Wunsch: <code>Name; Titel; Künstler</code>. Es reicht, wenn eines davon ausgefüllt ist. Schon vorhandene Wünsche werden übersprungen.</p>
+      <p class="hint">Den Text einer oder mehrerer Wunsch-Mails hier hineinkopieren Erkannt werden die Zeilen „Titel:“, „Künstler:“ und „Von:“ (auch „Title“, „Artist“, „Name“), in beliebiger Reihenfolge. Eine davon reicht. Alternativ eine Zeile pro Wunsch: <code>Name; Titel; Künstler</code>. Schon vorhandene Wünsche werden übersprungen.</p>
       <textarea id="addPaste" placeholder="Titel: Dancing Queen&#10;Künstler: ABBA&#10;Von: Anna"></textarea>
       <div class="sp-row" style="margin-top:10px;"><button class="btn-small" id="addPasteBtn">Wünsche erkennen &amp; eintragen</button></div>
       <div class="add-msg" id="addMsg"></div>
@@ -740,9 +740,43 @@
   });
   function parseWishText(text){
     const found = [];
-    const re = /Titel:[ \t]*(.*?)[ \t]*\r?\n\s*K(?:ü|ue)nstler:[ \t]*(.*?)[ \t]*\r?\n\s*Von:[ \t]*(.*?)[ \t]*(?:\r?\n|$)/gi;
-    let m;
-    while((m = re.exec(text))){ if(m[1] || m[2] || m[3]) found.push({ title: m[1], artist: m[2], name: m[3] }); }
+    // Zeilen wie "Titel: …", "Künstler: …", "Von: …" (auch Title/Artist/Name aus der Mail), beliebige Reihenfolge,
+    // eine davon reicht. Ein neuer Wunsch beginnt, wenn ein Feld mit anderem Inhalt erneut auftaucht
+    // oder eine neue Mail anfängt ("Songwunsch …", "---").
+    const FIELD = {
+      titel: 'title', title: 'title', song: 'title', songtitel: 'title', lied: 'title',
+      kunstler: 'artist', kuenstler: 'artist', artist: 'artist', interpret: 'artist', band: 'artist', sanger: 'artist', saenger: 'artist',
+      von: 'name', name: 'name', fromname: 'name', gast: 'name', absender: 'name'
+    };
+    // Jeder Absatz ist erst mal ein eigener Wunsch. Ein Absatz wird nur mit dem vorigen zusammengelegt,
+    // wenn beide mindestens ein gleiches Feld haben und sich nicht widersprechen (z. B. die Feldtabelle
+    // und der Nachrichtentext derselben Mail).
+    const F = ['title', 'artist', 'name'];
+    let cur = null;
+    const flush = () => {
+      if(!cur || !(cur.title || cur.artist || cur.name)){ cur = null; return; }
+      const last = found[found.length - 1];
+      const clash = last && F.some(f => last[f] && cur[f] && looseKey(last[f]) !== looseKey(cur[f]));
+      const shared = last && F.some(f => last[f] && cur[f]);
+      if(last && shared && !clash) F.forEach(f => { if(!last[f]) last[f] = cur[f]; });
+      else found.push(cur);
+      cur = null;
+    };
+    text.split(/\r?\n/).forEach(raw => {
+      const line = raw.trim();
+      if(!line || /^(-{3,}|_{3,}|songwunsch|neuer songwunsch|subject|betreff)/i.test(line)){ flush(); return; }
+      const m = line.match(/^([A-Za-zÄÖÜäöüß _-]{2,20})\s*:\s*(.*)$/);
+      if(!m) return;
+      const label = m[1].toLowerCase().replace(/ä/g, 'a').replace(/ö/g, 'o').replace(/ü/g, 'u').replace(/ß/g, 'ss').replace(/[^a-z]/g, '');
+      const field = FIELD[label];
+      if(!field) return;
+      const val = m[2].trim();
+      if(/@|<|https?:/i.test(val)) return; // Mail-Kopf ("Von: Absender <mail@…>") ignorieren
+      if(!cur) cur = { title: '', artist: '', name: '' };
+      if(cur[field] && val && looseKey(cur[field]) !== looseKey(val)){ flush(); cur = { title: '', artist: '', name: '' }; }
+      if(val) cur[field] = val;
+    });
+    flush();
     if(!found.length){
       text.split(/\r?\n/).forEach(line => {
         if(!line.includes(';') && !line.includes('\t')) return;
@@ -757,7 +791,7 @@
     if(!sync){ setAddMsg('Noch nicht verbunden, bitte kurz warten.', 'err'); return; }
     const ta = document.getElementById('addPaste');
     const list = parseWishText(ta.value);
-    if(!list.length){ setAddMsg('Keine Wünsche erkannt. Es braucht die Zeilen „Titel:“, „Künstler:“ und „Von:“ oder „Name; Titel; Künstler“.', 'err'); return; }
+    if(!list.length){ setAddMsg('Keine Wünsche erkannt. Es braucht mindestens eine Zeile „Titel:“, „Künstler:“ oder „Von:“ – oder Zeilen wie „Name; Titel; Künstler“.', 'err'); return; }
     let ok = 0, dup = 0;
     const lines = [];
     list.forEach(w => {
