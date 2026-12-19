@@ -234,6 +234,32 @@
     padding:14px 0;
   }
 
+  /* --- Prüfen: schon in der Playlist? / Welcher Song? --- */
+  .check{ margin-top:18px; border-top:1px solid var(--line); padding-top:16px; }
+  .check h3{ margin:0 0 4px; font-size:1rem; }
+  .check p{ margin:0 0 12px; color:var(--muted); font-size:0.86rem; line-height:1.45; }
+  .check .hit{ color:var(--neon2); }
+  .opt{
+    display:flex; align-items:center; gap:11px; width:100%; text-align:left; cursor:pointer;
+    background:rgba(255,255,255,0.03); border:1px solid var(--line); border-radius:12px; padding:9px 11px; margin-bottom:8px;
+    color:var(--text); font-family:'Space Grotesk', sans-serif; font-size:0.92rem;
+  }
+  .opt:hover, .opt:focus-visible{ border-color:var(--neon2); outline:none; }
+  .opt img, .opt .noimg{ width:44px; height:44px; border-radius:8px; object-fit:cover; flex:none; background:rgba(255,255,255,0.06); }
+  .opt .t{ font-weight:600; display:block; overflow-wrap:anywhere; }
+  .opt .a{ color:var(--muted); font-size:0.8rem; display:block; margin-top:2px; }
+  .check .row{ display:flex; gap:8px; flex-wrap:wrap; margin-top:6px; }
+  .check .row button{ flex:1; min-width:140px; }
+  .btn-line{
+    padding:12px 14px; border-radius:12px; border:1px solid var(--line); background:transparent; color:var(--text);
+    font-family:'Space Grotesk', sans-serif; font-size:0.9rem; cursor:pointer;
+  }
+  .btn-line:hover{ border-color:var(--neon2); }
+  .btn-fill{
+    padding:12px 14px; border-radius:12px; border:none; cursor:pointer; font-weight:700; font-size:0.9rem;
+    font-family:'Space Grotesk', sans-serif; color:#1a0510; background:linear-gradient(100deg, var(--neon), #ff6f3d);
+  }
+
   .hidden{ display:none !important; }
 </style>
 </head>
@@ -298,6 +324,7 @@
         <div class="status" id="statusMsg"></div>
         <button class="again-btn hidden" id="againBtn" type="button">Noch einen Song eintragen</button>
       </form>
+      <div class="check hidden" id="checkBox" aria-live="polite"></div>
     </div>
   </div>
 
@@ -347,6 +374,7 @@
   let pinByName = {};
   let bonusGrants = []; // {id, nameLower, bonusPin, bonusCount, ts, usedBy: []}
   let unlockedGrantId = null;
+  const removedIds = new Set(); // vom Gastgeber entfernte Wünsche
   let ably, sync;
   let isSubmitting = false;
 
@@ -422,7 +450,7 @@
   }
 
   function addTrackLocally(track){
-    if(tracks.some(t => t.id === track.id)) return;
+    if(!track || removedIds.has(track.id) || tracks.some(t => t.id === track.id)) return;
     tracks.push(track);
     if(currentName && currentPin && guestKey(track.guestName, track.guestPin) === guestKey(currentName, currentPin)){
       saveMineToStorage(currentName, currentPin);
@@ -452,6 +480,13 @@
       if(grant && !grant.usedBy.includes(action.guestKey)){
         grant.usedBy.push(action.guestKey);
       }
+    }else if(action.type === 'update-bonus'){
+      const grant = bonusGrants.find(g => g.id === action.grantId);
+      if(grant) grant.bonusCount = action.bonusCount;
+    }else if(action.type === 'remove-track'){
+      removedIds.add(action.trackId);
+      tracks = tracks.filter(t => t.id !== action.trackId);
+      if(currentName && currentPin) saveMineToStorage(currentName, currentPin);
     }
     renderMine();
   }
@@ -568,6 +603,9 @@
     statusMsg.textContent = '';
     statusMsg.className = 'status';
     unlockedGrantId = null;
+    hideCheck();
+    titleInput.disabled = false;
+    artistInput.disabled = false;
     updateFormAvailability();
     titleInput.focus();
   }
@@ -598,6 +636,174 @@
       return;
     }
 
+    startWish(title, artist);
+  });
+
+  // ---------- Prüfen vor dem Senden ----------
+  // 1) Ist der Song schon in der Playlist der Gastgeberin?  2) Welcher Song genau? (Apple-Musiksuche, ohne Anmeldung)
+  const checkBox = document.getElementById('checkBox');
+  let hostList = null; // { name, tracks:[{t, a}] } vom Gastgeber freigegeben
+  let checkRun = 0;
+
+  function sNorm(s){
+    return (s || '').toLowerCase().replace(/ß/g, 'ss').normalize('NFD').replace(/[̀-ͯ]/g, '')
+      .replace(/\(.*?\)|\[.*?\]/g, ' ').replace(/\s[-–—]\s.*$/, ' ').replace(/\b(feat|ft|featuring)\b.*$/, ' ')
+      .replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ').trim().replace(/^the\s+/, '').replace(/\s+/g, ' ');
+  }
+  function sLev(a, b){
+    const m = a.length, n = b.length;
+    if(!m) return n; if(!n) return m;
+    let prev = Array.from({length:n+1}, (_, j) => j);
+    for(let i = 1; i <= m; i++){
+      const cur = [i];
+      for(let j = 1; j <= n; j++) cur[j] = Math.min(prev[j] + 1, cur[j-1] + 1, prev[j-1] + (a[i-1] === b[j-1] ? 0 : 1));
+      prev = cur;
+    }
+    return prev[n];
+  }
+  function sSim(a, b){
+    if(!a || !b) return 0;
+    if(a === b) return 1;
+    const s = a.length < b.length ? a : b, l = a.length < b.length ? b : a;
+    if(s.length >= 4 && (' ' + l + ' ').includes(' ' + s + ' ')) return 0.9;
+    return 1 - sLev(a, b) / l.length;
+  }
+  // Wie gut passt ein Kandidat (Titel/Künstler) zum Wunsch? sure = eindeutig, score = zum Sortieren
+  function sScore(wTitle, wArtist, cTitle, cArtist){
+    const wt = sNorm(wTitle), wa = sNorm(wArtist), ct = sNorm(cTitle), ca = sNorm(cArtist);
+    const ts = wt ? sSim(wt, ct) : 0;
+    let as = 0;
+    if(wa){ as = sSim(wa, ca); (cArtist || '').split(/,|&| x | und | and | feat\.? /i).forEach(p => { as = Math.max(as, sSim(wa, sNorm(p))); }); }
+    // Fast gleicher Titel (Tippfehler erlaubt) reicht; ein Teilwort ("Atemlos" in "Atemlos durch die Nacht")
+    // nur, wenn auch der Künstler passt.
+    const full = wt && ct ? 1 - sLev(wt, ct) / Math.max(wt.length, ct.length) : 0;
+    const artistOk = !wa || as >= 0.7;
+    const sure = !!wt && ((full >= 0.85 && artistOk) || (ts >= 0.9 && !!wa && as >= 0.7));
+    const score = wt ? ts * 2 + (wa ? as : 0.5) : as;
+    return { ts, as, sure, score };
+  }
+  const SPECIAL = /\b(karaoke|instrumental|remix|mix|cover|tribute|made famous|sped up|slowed|8 ?bit|lullaby|piano version)\b/i;
+
+  function optHtml(t, a, img, idx){
+    return `<button type="button" class="opt" data-i="${idx}">${img ? `<img src="${escapeHtml(img)}" alt="">` : '<span class="noimg"></span>'}<span><span class="t">${escapeHtml(t || '–')}</span><span class="a">${escapeHtml(a || '')}</span></span></button>`;
+  }
+  function showCheck(html){ checkBox.innerHTML = html; checkBox.classList.remove('hidden'); }
+  function hideCheck(){ checkBox.innerHTML = ''; checkBox.classList.add('hidden'); checkRun++; }
+  function lockForm(on, text){
+    sendBtn.disabled = on;
+    sendBtn.textContent = on ? (text || 'Einen Moment …') : 'Wunsch senden';
+    titleInput.disabled = on; artistInput.disabled = on;
+  }
+  function backToForm(){ hideCheck(); lockForm(false); titleInput.focus(); }
+
+  function startWish(title, artist){
+    statusMsg.textContent = ''; statusMsg.className = 'status';
+    checkHost(title, artist, () => pickSong(title, artist));
+  }
+
+  // Schritt 1: Abgleich mit der Playlist der Gastgeberin
+  function checkHost(title, artist, next){
+    if(!hostList || !hostList.tracks || !hostList.tracks.length) return next();
+    const scored = hostList.tracks.map(h => Object.assign({ h }, sScore(title, artist, h.t, h.a)));
+    const owner = escapeHtml(hostList.owner || 'der Gastgeberin');
+    const sure = scored.filter(s => s.sure).sort((x, y) => y.score - x.score)[0];
+    const already = (h) => {
+      lockForm(true, 'Schon in der Playlist');
+      showCheck(`<h3>🎉 Ist schon drin!</h3>
+        <p><span class="hit">„${escapeHtml(h.t)}“${h.a ? ' von ' + escapeHtml(h.a) : ''}</span> ist schon in der Playlist von ${owner}. Du musst ihn nicht wünschen – nimm lieber einen anderen Song.</p>
+        <div class="row"><button type="button" class="btn-fill" data-c="other">Anderen Song wünschen</button><button type="button" class="btn-line" data-c="anyway">Trotzdem wünschen</button></div>`);
+      checkBox.querySelector('[data-c="other"]').onclick = () => { backToForm(); form.reset(); };
+      checkBox.querySelector('[data-c="anyway"]').onclick = () => { hideCheck(); pickSong(title, artist); };
+    };
+    if(sure) return already(sure.h);
+    // ähnliche Titel (oder bei nur Künstler: Songs dieses Künstlers) zum Auswählen anbieten
+    const similar = scored.filter(s => title ? (s.ts >= 0.6 || (s.ts >= 0.45 && s.as >= 0.7)) : s.as >= 0.75)
+      .sort((x, y) => y.score - x.score).slice(0, 5);
+    if(!similar.length) return next();
+    lockForm(true, 'Bitte unten auswählen');
+    showCheck(`<h3>Ist dein Song schon dabei?</h3>
+      <p>Diese Songs sind schon in der Playlist von ${owner}. Tippe deinen an, falls er dabei ist:</p>
+      ${similar.map((s, i) => optHtml(s.h.t, s.h.a, '', i)).join('')}
+      <div class="row"><button type="button" class="btn-line" data-c="no">Nein, meiner ist nicht dabei</button></div>`);
+    checkBox.querySelectorAll('.opt').forEach(b => b.onclick = () => already(similar[+b.dataset.i].h));
+    checkBox.querySelector('[data-c="no"]').onclick = () => { hideCheck(); next(); };
+  }
+
+  // Schritt 2: Song genau bestimmen (bei Unsicherheit mehrere Treffer zur Auswahl)
+  async function pickSong(title, artist){
+    const run = ++checkRun;
+    lockForm(true, 'Suche deinen Song …');
+    let results = [];
+    try{
+      const ctrl = new AbortController();
+      const to = setTimeout(() => ctrl.abort(), 6000);
+      const term = [title, artist].filter(Boolean).join(' ');
+      const res = await fetch('https://itunes.apple.com/search?media=music&entity=song&limit=25&country=DE&term=' + encodeURIComponent(term), { signal: ctrl.signal });
+      clearTimeout(to);
+      const d = await res.json();
+      const seen = new Set();
+      (d.results || []).forEach(r => {
+        if(!r.trackName) return;
+        const k = sNorm(r.trackName) + '|' + sNorm(r.artistName);
+        if(seen.has(k)) return;
+        seen.add(k);
+        const sc = sScore(title, artist, r.trackName, r.artistName);
+        results.push({ t: r.trackName, a: r.artistName, img: r.artworkUrl100 || r.artworkUrl60 || '', sc, special: SPECIAL.test(r.trackName) && !SPECIAL.test(title) });
+      });
+    }catch(e){ results = []; }
+    if(run !== checkRun) return; // inzwischen abgebrochen
+    // Originale vor Karaoke/Remix, dann nach Passgenauigkeit
+    results.sort((x, y) => (x.special - y.special) || (y.sc.score - x.sc.score));
+    const top = results[0];
+    if(!results.length) return finish(title, artist);           // Suche ging nicht: so senden wie eingegeben
+    if(top.sc.sure && !top.special && title && artist) return finish(title, artist); // eindeutig: Eingabe passt
+    const list = results.filter(r => !r.special).concat(results.filter(r => r.special)).slice(0, 6);
+    lockForm(true, 'Bitte unten auswählen');
+    showCheck(`<h3>Welchen Song meinst du?</h3>
+      <p>Wir sind nicht ganz sicher. Tippe auf deinen Song:</p>
+      ${list.map((r, i) => optHtml(r.t, r.a, r.img, i)).join('')}
+      <div class="row"><button type="button" class="btn-line" data-c="asis">Keiner davon – so senden, wie ich es eingegeben habe</button></div>
+      <div class="row"><button type="button" class="btn-line" data-c="edit">✏️ Eingabe ändern</button></div>`);
+    checkBox.querySelectorAll('.opt').forEach(b => b.onclick = () => {
+      const r = list[+b.dataset.i];
+      hideCheck();
+      // Ausgewählten Song nochmal mit der Playlist der Gastgeberin abgleichen (nur eindeutige Treffer)
+      const h = hostList && hostList.tracks ? hostList.tracks.find(x => sScore(r.t, r.a, x.t, x.a).sure) : null;
+      if(h){ checkHost(r.t, r.a, () => finish(r.t, r.a)); return; }
+      finish(r.t, r.a);
+    });
+    checkBox.querySelector('[data-c="asis"]').onclick = () => { hideCheck(); finish(title, artist); };
+    checkBox.querySelector('[data-c="edit"]').onclick = () => backToForm();
+  }
+
+  function finish(title, artist){
+    hideCheck();
+    titleInput.disabled = false; artistInput.disabled = false;
+    sendWish(title, artist);
+  }
+
+  // Liste der Gastgeberin empfangen (gzip + base64, letzter Stand per Rewind)
+  async function decodeHostList(p){
+    if(!p || p.off) return null;
+    let json = p.s;
+    if(p.z){
+      const bin = atob(p.s);
+      const buf = new Uint8Array(bin.length);
+      for(let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
+      json = await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
+    }
+    const o = JSON.parse(json);
+    return { owner: o.owner || '', name: o.name || '', tracks: (o.tracks || []).map(x => ({ t: x[0] || '', a: x[1] || '' })) };
+  }
+  function listenHostList(){
+    try{
+      const ch = ably.channels.get(CHANNEL_NAME + ':gastgeber', { params: { rewind: '1' } });
+      ch.subscribe('liste', (msg) => { decodeHostList(msg.data).then(l => { hostList = l; }).catch(() => {}); });
+    }catch(e){}
+  }
+
+  async function sendWish(title, artist){
+    if(isSubmitting) return;
     isSubmitting = true;
     sendBtn.disabled = true;
     sendBtn.textContent = 'Wird gesendet …';
@@ -682,7 +888,7 @@
       sendBtn.disabled = false;
       sendBtn.textContent = 'Wunsch senden';
     }
-  });
+  }
 
   // --- Ably ---
   function initAbly(){
@@ -699,6 +905,7 @@
       },
       onReady: healMine
     });
+    listenHostList();
   }
 
   if(typeof Ably === 'undefined'){

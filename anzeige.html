@@ -900,8 +900,9 @@
   wake();
 
   // ---------- Wünsche aus Ably ----------
+  const removedIds = new Set(); // vom Gastgeber entfernte Wünsche
   function addTrack(track){
-    if(!track || !track.id || tracks.some(t => t.id === track.id)) return;
+    if(!track || !track.id || removedIds.has(track.id) || tracks.some(t => t.id === track.id)) return;
     tracks.push(track);
   }
   let wishTimer = null;
@@ -912,8 +913,12 @@
     // Wünsche aus lokaler Kopie, letztem Stand und komplettem Verlauf (siehe wunsch-sync.js)
     WunschSync(ably, CHANNEL_NAME, {
       onEvent(name, data){
-        if(name !== 'new-track') return;
-        addTrack(data);
+        if(name === 'admin-action' && data.type === 'remove-track'){
+          removedIds.add(data.trackId);
+          tracks = tracks.filter(t => t.id !== data.trackId);
+        }else if(name === 'new-track'){
+          addTrack(data);
+        }else return;
         clearTimeout(wishTimer);
         wishTimer = setTimeout(() => renderWishers(true), 150);
       }

@@ -348,6 +348,12 @@
     min-height:16px;
   }
 
+  .track .rm-btn{ flex:none; padding:5px 10px; font-size:0.8rem; }
+  .track .rm-btn:hover{ color:var(--neon); border-color:var(--neon); }
+  .grant-edit{ display:inline-flex; align-items:center; gap:6px; margin-left:6px; flex-wrap:wrap; color:var(--muted); }
+  .grant-edit input{ width:56px; padding:5px 7px; border-radius:7px; border:1px solid var(--line); background:rgba(255,255,255,0.03); color:var(--text); font-family:inherit; }
+  .grant-edit .btn-small{ padding:5px 10px; font-size:0.78rem; }
+
   /* Wunsch von Hand */
   .add-panel{
     background:var(--panel); border:1px solid var(--line); border-radius:16px; padding:0 18px; margin-bottom:20px;
@@ -409,6 +415,14 @@
   .tag.unsure{ background:rgba(255,207,92,0.15); color:var(--gold); }
   .tag.none{ background:rgba(255,61,122,0.15); color:var(--neon); }
   .tag.in{ background:rgba(77,227,255,0.12); color:var(--neon2); }
+  .sp-host{ margin-top:16px; padding-top:14px; border-top:1px solid var(--line); }
+  .sp-host h4{ margin:0; font-size:0.95rem; }
+  .sp-host select{
+    flex:1; min-width:180px; padding:9px 10px; border-radius:8px; border:1px solid var(--line);
+    background:#1f1f2a; color:var(--text); font-family:'Space Grotesk', sans-serif; font-size:0.9rem;
+  }
+  .sp-check{ display:flex; gap:8px; align-items:center; font-size:0.85rem; color:var(--muted); cursor:pointer; }
+  .sp-check input{ width:17px; height:17px; accent-color:#1ed760; }
 </style>
 </head>
 <body>
@@ -485,6 +499,22 @@
         <span class="sp-state" id="spCount"></span>
       </div>
       <div class="sp-list" id="spList"></div>
+      <div class="sp-host">
+        <h4>🎵 Playlist der Gastgeberin (Abgleich beim Wünschen)</h4>
+        <p class="sp-info">Gäste sehen beim Eintragen sofort, ob ihr Song schon in dieser Playlist ist, und können bei ähnlichen Treffern ihren Song antippen. An die Gäste gehen nur Titel und Künstler.</p>
+        <div class="sp-row">
+          <select id="spHostSel" aria-label="Playlist auswählen"><option value="">– erst „Meine Playlists laden“ –</option></select>
+          <button class="btn-small secondary" id="spHostLoad">Meine Playlists laden</button>
+        </div>
+        <div class="sp-row"><input type="text" id="spHostLink" placeholder="oder Spotify-Link einer Playlist einfügen" aria-label="Spotify-Link der Playlist"></div>
+        <div class="sp-row"><input type="text" id="spHostOwner" placeholder="Name für die Gäste, z. B. Petra" maxlength="40" aria-label="Name der Gastgeberin"></div>
+        <label class="sp-check"><input type="checkbox" id="spHostTarget"> Wünsche auch direkt in diese Playlist übertragen (nur bei eigenen Playlists)</label>
+        <div class="sp-row" style="margin-top:8px;">
+          <button class="btn-small sp" id="spHostSend">✅ Für den Abgleich übernehmen</button>
+          <button class="btn-small secondary" id="spHostOff">Abgleich ausschalten</button>
+        </div>
+        <div class="sp-msg" id="spHostMsg"></div>
+      </div>
       <div class="sp-row" style="margin-top:12px;">
         <a class="btn-small secondary" id="spOpen" href="#" target="_blank" rel="noopener" style="display:none;text-decoration:none;">▶ Playlist in Spotify öffnen</a>
         <button class="btn-small secondary" id="spNew" style="display:none;">Nächstes Mal neue Playlist anlegen</button>
@@ -517,6 +547,7 @@
   let globalLimit = DEFAULT_LIMIT;
   let pinResets = {}; // nameLower -> latest reset pin (newest wins, just for display)
   let bonusGrants = []; // {id, nameLower, displayName, bonusPin, bonusCount, ts, usedBy:[]}
+  const removedIds = new Set(); // vom Gastgeber entfernte Wünsche
 
   limitInput.value = globalLimit;
 
@@ -571,6 +602,12 @@
       if(grant && !grant.usedBy.includes(action.guestKey)){
         grant.usedBy.push(action.guestKey);
       }
+    }else if(action.type === 'update-bonus'){
+      const grant = bonusGrants.find(g => g.id === action.grantId);
+      if(grant) grant.bonusCount = action.bonusCount;
+    }else if(action.type === 'remove-track'){
+      removedIds.add(action.trackId);
+      tracks = tracks.filter(t => t.id !== action.trackId);
     }
     render();
   }
@@ -592,7 +629,7 @@
     }
 
     summaryEl.textContent = tracks.length > 0
-      ? `${tracks.length} Wünsche von ${new Set(tracks.map(t => nameKey(t.guestName))).size} Gästen`
+      ? (() => { const g = new Set(tracks.map(t => nameKey(t.guestName))).size; return `${tracks.length} ${tracks.length === 1 ? 'Wunsch' : 'Wünsche'} von ${g} ${g === 1 ? 'Gast' : 'Gästen'}`; })()
       : '';
 
     if(filtered.length === 0){
@@ -626,6 +663,7 @@
                 <div class="title">${t.title ? escapeHtml(t.title) : '<span style="opacity:.55">(ohne Titel)</span>'}${t.manual ? '<span class="manual-tag">von Hand</span>' : ''}</div>
                 <div class="artist">${escapeHtml(t.artist)}</div>
               </div>
+              <button class="btn-small secondary rm-btn" data-action="remove-track" data-id="${escapeHtml(t.id)}" title="Wunsch entfernen" aria-label="Wunsch entfernen">✕</button>
             </div>
           `).join('')}
           <div class="guest-meta">
@@ -641,12 +679,37 @@
             <button class="btn-small" data-action="grant-bonus" data-name="${escapeHtml(group.displayName)}">Vergeben</button>
           </div>
           ${activeGrants.map(g => `
-            <div class="grant-note">Sonder-PIN <span class="pin-pill">${escapeHtml(g.bonusPin)}</span> (+${g.bonusCount}) ${g.usedBy.length > 0 ? '– bereits eingelöst' : '– noch nicht eingelöst'}</div>
+            <div class="grant-note">Sonder-PIN <span class="pin-pill">${escapeHtml(g.bonusPin)}</span> ${g.usedBy.length > 0 ? '– bereits eingelöst' : '– noch nicht eingelöst'}
+              <span class="grant-edit">
+                <input type="number" class="count" min="0" max="50" value="${g.bonusCount}" data-grant-count="${escapeHtml(g.id)}" aria-label="Anzahl Extra-Songs">
+                <span>Extra-Songs</span>
+                <button class="btn-small secondary" data-action="update-bonus" data-id="${escapeHtml(g.id)}">Ändern</button>
+              </span>
+            </div>
           `).join('')}
         </div>
       `;
     }).join('');
 
+    listEl.querySelectorAll('[data-action="remove-track"]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-id');
+        const t = tracks.find(x => x.id === id);
+        if(!t) return;
+        const what = [t.title, t.artist].filter(Boolean).join(' – ') || 'diesen Wunsch';
+        if(!confirm(`„${what}“ von ${t.guestName || 'Unbekannt'} entfernen?\n\nDer Wunsch verschwindet überall (Wunschliste, Anzeige, Spiele). Der Gast kann sich dafür einen anderen Song wünschen.`)) return;
+        publishAction({ type: 'remove-track', trackId: id });
+      });
+    });
+    listEl.querySelectorAll('[data-action="update-bonus"]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-id');
+        const inp = listEl.querySelector(`[data-grant-count="${CSS.escape(id)}"]`);
+        const val = parseInt(inp && inp.value, 10);
+        if(isNaN(val) || val < 0 || val > 50){ if(inp) inp.style.outline = '2px solid var(--neon)'; return; }
+        publishAction({ type: 'update-bonus', grantId: id, bonusCount: val });
+      });
+    });
     listEl.querySelectorAll('[data-action="reset-pin"]').forEach(btn => {
       btn.addEventListener('click', () => {
         const name = btn.getAttribute('data-name');
@@ -692,7 +755,7 @@
   });
 
   function addTrackLocally(track){
-    if(tracks.some(t => t.id === track.id)) return;
+    if(removedIds.has(track.id) || tracks.some(t => t.id === track.id)) return;
     tracks.push(track);
     render();
     fillGuestNames();
@@ -833,6 +896,7 @@
       },
       onReady: checkPersistence
     });
+    spHostStatus();
   }
 
   // Ohne Channel Rule hebt Ably auch den gesicherten Stand nur 2 Minuten auf.
@@ -1173,6 +1237,98 @@
     if(!confirm('Beim nächsten Übertragen eine neue Playlist anlegen? Die bisherige bleibt in Spotify erhalten.')) return;
     spPlaylist = null; lsDel(SK.playlist); spRows.forEach(r => { if(r.status === 'in' && r.track){ r.status = 'ok'; r.checked = true; } }); spRenderRows();
   });
+
+  // ---------- Playlist der Gastgeberin: Liste an die Gäste geben ----------
+  const HOST_CH = CHANNEL_NAME + ':gastgeber';
+  function hostMsg(text, cls){ const el = sp$('spHostMsg'); el.textContent = text || ''; el.className = 'sp-msg' + (cls ? ' ' + cls : ''); }
+  function playlistIdFrom(s){
+    const m = (s || '').match(/playlist[/:]([A-Za-z0-9]{10,})/);
+    return m ? m[1] : '';
+  }
+  async function spLoadMyPlaylists(){
+    hostMsg('Lade deine Playlists …');
+    try{
+      const list = [];
+      let path = '/me/playlists?limit=50';
+      while(path && list.length < 500){
+        const d = await spApi(path);
+        (d.items || []).filter(Boolean).forEach(p => list.push(p));
+        path = d.next ? d.next.replace('https://api.spotify.com/v1', '') : null;
+      }
+      const sel = sp$('spHostSel');
+      sel.innerHTML = '<option value="">– Playlist wählen –</option>' + list.map(p => {
+        const n = (p.items && p.items.total) || (p.tracks && p.tracks.total);
+        return `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name || p.id)}${n != null ? ' (' + n + ' Songs)' : ''}</option>`;
+      }).join('');
+      hostMsg(list.length ? list.length + ' Playlists gefunden. Bitte auswählen.' : 'Keine Playlists in diesem Spotify-Konto gefunden. Du kannst auch einen Link einfügen.', list.length ? 'good' : 'err');
+    }catch(e){ if(e.message !== 'nicht verbunden') hostMsg(spErrText(e), 'err'); }
+  }
+  async function gzipB64(str){
+    if(typeof CompressionStream === 'undefined') return { z: false, s: str };
+    const buf = new Uint8Array(await new Response(new Blob([str]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer());
+    let bin = '';
+    for(let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
+    return { z: true, s: btoa(bin) };
+  }
+  async function spHostSend(){
+    const id = playlistIdFrom(sp$('spHostLink').value) || sp$('spHostSel').value;
+    if(!id){ hostMsg('Bitte eine Playlist auswählen oder einen Spotify-Link einfügen.', 'err'); return; }
+    if(!ably){ hostMsg('Noch nicht verbunden, bitte kurz warten.', 'err'); return; }
+    sp$('spHostSend').disabled = true;
+    try{
+      hostMsg('Lese die Playlist …');
+      const meta = await spApi('/playlists/' + encodeURIComponent(id) + '?fields=name,owner(display_name),external_urls');
+      const rows = [];
+      let path = '/playlists/' + encodeURIComponent(id) + '/items?limit=50';
+      while(path && rows.length < 3000){
+        const d = await spApi(path);
+        (d.items || []).forEach(en => {
+          const it = en && (en.item || en.track);
+          if(it && it.name) rows.push([it.name, (it.artists || []).map(a => a.name).join(', ')]);
+        });
+        path = d.next ? d.next.replace('https://api.spotify.com/v1', '') : null;
+        hostMsg('Lese die Playlist … ' + rows.length + ' Songs');
+      }
+      if(!rows.length){ hostMsg('Die Playlist ist leer oder Spotify gibt ihren Inhalt nicht heraus (fremde Playlists sind oft gesperrt).', 'err'); return; }
+      const owner = sp$('spHostOwner').value.trim();
+      const payload = await gzipB64(JSON.stringify({ v: 1, name: meta.name || '', owner, tracks: rows }));
+      if(payload.s.length > 60000){ hostMsg('Die Playlist ist zu groß für den Abgleich (' + rows.length + ' Songs). Bitte eine kleinere wählen.', 'err'); return; }
+      payload.count = rows.length; payload.name = meta.name || ''; payload.owner = owner; payload.ts = Date.now();
+      await new Promise((res, rej) => ably.channels.get(HOST_CH).publish('liste', payload, (err) => err ? rej(err) : res()));
+      try{ localStorage.setItem('adm_host_owner', owner); }catch(e){}
+      if(sp$('spHostTarget').checked){
+        spPlaylist = { id, url: (meta.external_urls && meta.external_urls.spotify) || ('https://open.spotify.com/playlist/' + id), name: meta.name || 'Playlist' };
+        lsSet(SK.playlist, JSON.stringify(spPlaylist));
+        spUi();
+      }
+      hostMsg('✓ Abgleich aktiv: „' + (meta.name || id) + '“ mit ' + rows.length + ' Songs. Gäste sehen ab jetzt, ob ihr Song schon drin ist.' + (sp$('spHostTarget').checked ? ' Wünsche werden in diese Playlist übertragen.' : ''), 'good');
+    }catch(e){
+      if(e.message !== 'nicht verbunden') hostMsg(e.status ? spErrText(e) : 'Fehler: ' + e.message, 'err');
+    }finally{
+      sp$('spHostSend').disabled = false;
+    }
+  }
+  function spHostOff(){
+    if(!ably) return;
+    if(!confirm('Abgleich mit der Playlist der Gastgeberin ausschalten?')) return;
+    ably.channels.get(HOST_CH).publish('liste', { off: true, ts: Date.now() });
+    hostMsg('Abgleich ist ausgeschaltet.', '');
+  }
+  // Beim Öffnen anzeigen, ob gerade ein Abgleich aktiv ist
+  function spHostStatus(){
+    try{
+      ably.channels.get(HOST_CH, { params: { rewind: '1' } }).subscribe('liste', (msg) => {
+        const p = msg.data || {};
+        if(p.off) hostMsg('Abgleich ist ausgeschaltet.', '');
+        else if(!sp$('spHostMsg').textContent || /^Abgleich/.test(sp$('spHostMsg').textContent))
+          hostMsg('Abgleich aktiv: „' + (p.name || '?') + '“ mit ' + (p.count || '?') + ' Songs (Stand ' + new Date(p.ts || msg.timestamp).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) + '). Nach Änderungen an der Playlist einfach nochmal „Übernehmen“.', 'good');
+      });
+    }catch(e){}
+  }
+  try{ sp$('spHostOwner').value = localStorage.getItem('adm_host_owner') || ''; }catch(e){}
+  sp$('spHostLoad').addEventListener('click', spLoadMyPlaylists);
+  sp$('spHostSend').addEventListener('click', spHostSend);
+  sp$('spHostOff').addEventListener('click', spHostOff);
 
   async function spInit(){
     await spHandleCallback();
