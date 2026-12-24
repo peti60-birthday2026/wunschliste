@@ -640,7 +640,7 @@
   });
 
   // ---------- Prüfen vor dem Senden ----------
-  // 1) Ist der Song schon in der Playlist der Gastgeberin?  2) Welcher Song genau? (Apple-Musiksuche, ohne Anmeldung)
+  // 1) Steht der Song schon auf der Liste (Wünsche aller Gäste, Playlist der Gastgeberin)?  2) Welcher Song genau? (Apple-Musiksuche, ohne Anmeldung)
   const checkBox = document.getElementById('checkBox');
   let hostList = null; // { name, tracks:[{t, a}] } vom Gastgeber freigegeben
   let checkRun = 0;
@@ -696,39 +696,72 @@
   }
   function backToForm(){ hideCheck(); lockForm(false); titleInput.focus(); }
 
-  function startWish(title, artist){
-    statusMsg.textContent = ''; statusMsg.className = 'status';
-    checkHost(title, artist, () => pickSong(title, artist));
+  // Jeder Song nur einmal: verglichen wird mit den Wünschen aller Gäste und der Playlist der Gastgeberin.
+  const rejected = new Set(); // "Nein, das ist ein anderer Song" für den aktuellen Wunsch
+  const songKey = (t, a) => (sNorm(t) || (t || '').trim().toLowerCase()) + '|' + (sNorm(a) || (a || '').trim().toLowerCase());
+  function takenEntries(){
+    const list = tracks.filter(x => x.title).map(x => ({
+      t: x.title, a: x.artist || '',
+      by: guestKey(x.guestName, x.guestPin) === guestKey(currentName, currentPin) ? 'me' : 'guest'
+    }));
+    if(hostList && hostList.tracks) hostList.tracks.forEach(h => list.push({ t: h.t, a: h.a, by: 'host' }));
+    const seen = new Set();
+    return list.filter(x => { const k = songKey(x.t, x.a); if(seen.has(k)) return false; seen.add(k); return true; });
+  }
+  // same = sicher derselbe Song, sure = sehr wahrscheinlich (Gast wird gefragt)
+  function compareTaken(title, artist){
+    return takenEntries().map(h => {
+      const sc = sScore(title, artist, h.t, h.a);
+      const titleSame = !!title && songKey(title, '') === songKey(h.t, '');
+      const bothArtists = !!artist && !!h.a;
+      const same = titleSame && ((bothArtists && sc.as >= 0.7) || (!artist && !h.a));
+      const sure = sc.sure || (titleSame && !bothArtists);
+      return Object.assign({ h }, sc, { same, sure });
+    }).filter(s => s.same || !rejected.has(songKey(s.h.t, s.h.a))).sort((x, y) => y.score - x.score);
   }
 
-  // Schritt 1: Abgleich mit der Playlist der Gastgeberin
-  function checkHost(title, artist, next){
-    if(!hostList || !hostList.tracks || !hostList.tracks.length) return next();
-    const scored = hostList.tracks.map(h => Object.assign({ h }, sScore(title, artist, h.t, h.a)));
-    const owner = escapeHtml(hostList.owner || 'der Gastgeberin');
-    const sure = scored.filter(s => s.sure).sort((x, y) => y.score - x.score)[0];
-    const already = (h) => {
-      lockForm(true, 'Schon in der Playlist');
-      showCheck(`<h3>🎉 Ist schon drin!</h3>
-        <p><span class="hit">„${escapeHtml(h.t)}“${h.a ? ' von ' + escapeHtml(h.a) : ''}</span> ist schon in der Playlist von ${owner}. Du musst ihn nicht wünschen – nimm lieber einen anderen Song.</p>
-        <div class="row"><button type="button" class="btn-fill" data-c="other">Anderen Song wünschen</button><button type="button" class="btn-line" data-c="anyway">Trotzdem wünschen</button></div>`);
-      checkBox.querySelector('[data-c="other"]').onclick = () => { backToForm(); form.reset(); };
-      checkBox.querySelector('[data-c="anyway"]').onclick = () => { hideCheck(); pickSong(title, artist); };
-    };
-    if(sure) return already(sure.h);
-    // ähnliche Titel (oder bei nur Künstler: Songs dieses Künstlers) zum Auswählen anbieten
-    const similar = scored.filter(s => title ? (s.ts >= 0.6 || (s.ts >= 0.45 && s.as >= 0.7)) : s.as >= 0.75)
-      .sort((x, y) => y.score - x.score).slice(0, 5);
+  async function startWish(title, artist){
+    statusMsg.textContent = ''; statusMsg.className = 'status';
+    rejected.clear();
+    const run = ++checkRun;
+    lockForm(true, 'Einen Moment …');
+    // Erst vergleichen, wenn die Wünsche der anderen geladen sind (höchstens 8 Sekunden warten)
+    for(let i = 0; i < 40 && !(sync && sync.isReady); i++) await new Promise(r => setTimeout(r, 200));
+    if(run !== checkRun) return;
+    checkTaken(title, artist, true, () => pickSong(title, artist));
+  }
+
+  function showTaken(h){
+    const song = `<span class="hit">„${escapeHtml(h.t)}“${h.a ? ' von ' + escapeHtml(h.a) : ''}</span>`;
+    const owner = escapeHtml((hostList && hostList.owner) || 'der Gastgeberin');
+    const text = h.by === 'host' ? `${song} ist schon in der Playlist von ${owner}.`
+      : h.by === 'me' ? `${song} hast du dir schon gewünscht.`
+      : `${song} hat sich schon ein anderer Gast gewünscht.`;
+    lockForm(true, h.by === 'host' ? 'Schon in der Playlist' : 'Schon gewünscht');
+    showCheck(`<h3>🎉 ${h.by === 'host' ? 'Ist schon drin!' : 'Schon gewünscht!'}</h3>
+      <p>${text} Jeder Song kommt nur einmal auf die Liste – such dir einfach einen anderen aus.</p>
+      <div class="row"><button type="button" class="btn-fill" data-c="other">Anderen Song wünschen</button></div>`);
+    checkBox.querySelector('[data-c="other"]').onclick = () => { form.reset(); backToForm(); };
+  }
+
+  // Schritt 1: Gibt es den Song schon? broad = auch nur ähnliche Songs zur Auswahl anbieten
+  function checkTaken(title, artist, broad, next){
+    const scored = compareTaken(title, artist);
+    const same = scored.find(s => s.same);
+    if(same) return showTaken(same.h);
+    const similar = scored.filter(s => s.sure || (broad && (title ? (s.ts >= 0.6 || (s.ts >= 0.45 && s.as >= 0.7)) : s.as >= 0.75))).slice(0, 5);
     if(!similar.length) return next();
     lockForm(true, 'Bitte unten auswählen');
     showCheck(`<h3>Ist dein Song schon dabei?</h3>
-      <p>Diese Songs sind schon in der Playlist von ${owner}. Tippe deinen an, falls er dabei ist:</p>
+      <p>Diese Songs stehen schon auf der Liste. Tippe deinen an, falls er dabei ist:</p>
       ${similar.map((s, i) => optHtml(s.h.t, s.h.a, '', i)).join('')}
       <div class="row"><button type="button" class="btn-line" data-c="no">Nein, meiner ist nicht dabei</button></div>`);
-    checkBox.querySelectorAll('.opt').forEach(b => b.onclick = () => already(similar[+b.dataset.i].h));
-    checkBox.querySelector('[data-c="no"]').onclick = () => { hideCheck(); next(); };
+    checkBox.querySelectorAll('.opt').forEach(b => b.onclick = () => showTaken(similar[+b.dataset.i].h));
+    checkBox.querySelector('[data-c="no"]').onclick = () => {
+      similar.forEach(s => rejected.add(songKey(s.h.t, s.h.a)));
+      hideCheck(); next();
+    };
   }
-
   // Schritt 2: Song genau bestimmen (bei Unsicherheit mehrere Treffer zur Auswahl)
   async function pickSong(title, artist){
     const run = ++checkRun;
@@ -756,7 +789,11 @@
     results.sort((x, y) => (x.special - y.special) || (y.sc.score - x.sc.score));
     const top = results[0];
     if(!results.length) return finish(title, artist);           // Suche ging nicht: so senden wie eingegeben
-    if(top.sc.sure && !top.special && title && artist) return finish(title, artist); // eindeutig: Eingabe passt
+    if(top.sc.sure && !top.special && title && artist){ // eindeutig: Eingabe passt
+      // Auch der gefundene Originaltitel darf noch nicht vergeben sein (fängt Tippfehler ab)
+      const same = compareTaken(top.t, top.a).find(s => s.same);
+      return same ? showTaken(same.h) : finish(title, artist);
+    }
     const list = results.filter(r => !r.special).concat(results.filter(r => r.special)).slice(0, 6);
     lockForm(true, 'Bitte unten auswählen');
     showCheck(`<h3>Welchen Song meinst du?</h3>
@@ -767,19 +804,19 @@
     checkBox.querySelectorAll('.opt').forEach(b => b.onclick = () => {
       const r = list[+b.dataset.i];
       hideCheck();
-      // Ausgewählten Song nochmal mit der Playlist der Gastgeberin abgleichen (nur eindeutige Treffer)
-      const h = hostList && hostList.tracks ? hostList.tracks.find(x => sScore(r.t, r.a, x.t, x.a).sure) : null;
-      if(h){ checkHost(r.t, r.a, () => finish(r.t, r.a)); return; }
       finish(r.t, r.a);
     });
     checkBox.querySelector('[data-c="asis"]').onclick = () => { hideCheck(); finish(title, artist); };
     checkBox.querySelector('[data-c="edit"]').onclick = () => backToForm();
   }
 
+  // Letzte Prüfung direkt vor dem Senden: mit dem ausgewählten Song und dem neuesten Stand aller Wünsche
   function finish(title, artist){
-    hideCheck();
-    titleInput.disabled = false; artistInput.disabled = false;
-    sendWish(title, artist);
+    checkTaken(title, artist, false, () => {
+      hideCheck();
+      titleInput.disabled = false; artistInput.disabled = false;
+      sendWish(title, artist);
+    });
   }
 
   // Liste der Gastgeberin empfangen (gzip + base64, letzter Stand per Rewind)
@@ -836,6 +873,21 @@
 
     let mailOk = false;
     try{
+      // Zuerst veröffentlichen, damit der Song für andere Gäste sofort vergeben ist
+      addTrackLocally(track);
+      if(sync){
+        sync.publish('new-track', track);
+        if(usedGrantId){
+          const action = {
+            type: 'use-bonus',
+            grantId: usedGrantId,
+            guestKey: guestKey(currentName, currentPin),
+            ts: Date.now()
+          };
+          applyAdminAction(action);
+          sync.publish('admin-action', action);
+        }
+      }
       try{
         const controller = new AbortController();
         const timeoutId = setTimeout(() => controller.abort(), 8000);
@@ -855,20 +907,6 @@
         mailOk = false;
       }
 
-      addTrackLocally(track);
-      if(sync){
-        sync.publish('new-track', track);
-        if(usedGrantId){
-          const action = {
-            type: 'use-bonus',
-            grantId: usedGrantId,
-            guestKey: guestKey(currentName, currentPin),
-            ts: Date.now()
-          };
-          applyAdminAction(action);
-          sync.publish('admin-action', action);
-        }
-      }
 
       if(mailOk){
         statusMsg.textContent = 'Danke! Dein Wunsch ist unterwegs 🎧';

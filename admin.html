@@ -771,12 +771,21 @@
     const html = names.map(n => `<option value="${escapeHtml(n)}"></option>`).join('');
     if(dl.innerHTML !== html) dl.innerHTML = html;
   }
-  // Gibt 'ok', 'dup' oder 'err' zurück
+  // Jeder Song nur einmal, auch bei verschiedenen Gästen. Ohne Titel (nur Künstler) ist es kein bestimmter Song.
+  let lastDup = null;
+  function findSameSong(title, artist){
+    const nt = s => spNorm(s) || (s || '').trim().toLowerCase();
+    if(!title) return null;
+    return tracks.find(t => t.title && nt(t.title) === nt(title) &&
+      (artist && t.artist ? spSim(nt(artist), nt(t.artist)) >= 0.7 : !artist && !t.artist)) || null;
+  }
+  // Gibt 'ok', 'dup' (Song steht dann in lastDup) oder 'err' zurück
   function addManual(name, title, artist){
     name = (name || '').trim(); title = (title || '').trim(); artist = (artist || '').trim();
     if(!name && !title && !artist) return 'err';
     const k = nameKey(name) + '|' + looseKey(title) + '|' + looseKey(artist);
-    if(tracks.some(t => nameKey(t.guestName) + '|' + looseKey(t.title) + '|' + looseKey(t.artist) === k)) return 'dup';
+    lastDup = tracks.find(t => nameKey(t.guestName) + '|' + looseKey(t.title) + '|' + looseKey(t.artist) === k) || findSameSong(title, artist);
+    if(lastDup) return 'dup';
     // Gleiche Schreibweise und PIN wie der vorhandene Gast, damit der Wunsch bei ihm mitzählt
     const known = tracks.filter(t => nameKey(t.guestName) === nameKey(name)).sort((a, b) => a.ts - b.ts)[0];
     const track = {
@@ -796,7 +805,7 @@
     const n = document.getElementById('addName'), ti = document.getElementById('addTitle'), ar = document.getElementById('addArtist');
     if(!n.value.trim() && !ti.value.trim() && !ar.value.trim()){ setAddMsg('Bitte mindestens ein Feld ausfüllen: Name, Songtitel oder Künstler.', 'err'); return; }
     const r = addManual(n.value, ti.value, ar.value);
-    if(r === 'dup'){ setAddMsg('Diesen Wunsch gibt es schon.', 'err'); return; }
+    if(r === 'dup'){ setAddMsg('Diesen Wunsch gibt es schon (von ' + (lastDup.guestName || 'Unbekannt') + ').', 'err'); return; }
     const what = [ti.value.trim(), ar.value.trim()].filter(Boolean).join(' – ') || 'Wunsch';
     setAddMsg('✓ ' + what + (n.value.trim() ? ' für ' + n.value.trim() : '') + ' eingetragen.', 'ok');
     ti.value = ''; ar.value = ''; ti.focus();
@@ -860,7 +869,7 @@
     list.forEach(w => {
       const r = addManual(w.name, w.title, w.artist);
       if(r === 'ok'){ ok++; lines.push('✓ ' + (w.name.trim() || 'ohne Name') + ': ' + ([w.title.trim(), w.artist.trim()].filter(Boolean).join(' – ') || '–')); }
-      else if(r === 'dup') dup++;
+      else if(r === 'dup'){ dup++; lines.push('– übersprungen: ' + ([w.title.trim(), w.artist.trim()].filter(Boolean).join(' – ') || w.name.trim()) + (w.name.trim() ? ' für ' + w.name.trim() : '') + ', gibt es schon von ' + (lastDup.guestName || 'Unbekannt')); }
     });
     setAddMsg(ok + (ok === 1 ? ' Wunsch' : ' Wünsche') + ' eingetragen' + (dup ? ', ' + dup + ' schon vorhanden' : '') + '.' + (lines.length ? '\n' + lines.join('\n') : ''), ok ? 'ok' : 'err');
     if(ok) ta.value = '';
