@@ -366,7 +366,7 @@
   .add-panel .inner{ padding-bottom:16px; }
   .add-panel .grid{ display:grid; grid-template-columns:1fr 1fr; gap:8px; }
   @media (max-width:520px){ .add-panel .grid{ grid-template-columns:1fr; } }
-  .add-panel input[type=text], .add-panel textarea{
+  .add-panel input[type=text], .add-panel input[type=password], .add-panel textarea{
     width:100%; padding:10px 11px; border-radius:8px; border:1px solid var(--line); background:rgba(255,255,255,0.03);
     color:var(--text); font-family:'Space Grotesk', sans-serif; font-size:0.92rem;
   }
@@ -478,6 +478,19 @@
     <input id="limitInput" type="number" min="1" max="50" value="3">
     <button class="btn-small" id="saveLimitBtn">Speichern</button>
   </div>
+  <details class="add-panel" id="pinPanel">
+    <summary>🔒 Admin-PIN ändern</summary>
+    <div class="inner">
+      <p class="hint">Das ist die PIN, mit der man in diese Admin-Ansicht kommt. Die neue PIN gilt sofort auf allen Geräten. Wer woanders noch angemeldet ist, muss sie neu eingeben.</p>
+      <div class="grid">
+        <input type="password" inputmode="numeric" maxlength="4" id="pinOld" class="full" placeholder="Bisherige PIN" aria-label="Bisherige PIN" autocomplete="off">
+        <input type="password" inputmode="numeric" maxlength="4" id="pinNew" placeholder="Neue PIN (4 Ziffern)" aria-label="Neue PIN" autocomplete="off">
+        <input type="password" inputmode="numeric" maxlength="4" id="pinNew2" placeholder="Neue PIN wiederholen" aria-label="Neue PIN wiederholen" autocomplete="off">
+      </div>
+      <div class="sp-row" style="margin-top:10px;"><button class="btn-small" id="pinSave">PIN ändern</button></div>
+      <div class="add-msg" id="pinMsg"></div>
+    </div>
+  </details>
   <details class="add-panel" id="addPanel">
     <summary>➕ Wunsch von Hand eintragen</summary>
     <div class="inner">
@@ -918,16 +931,18 @@
 
   function initAbly(){
     try{
-      ably = new Ably.Realtime({ key: ABLY_KEY });
+      ably = ably || new Ably.Realtime({ key: ABLY_KEY }); // die Code-Abfrage hat evtl. schon verbunden
     }catch(e){
       statusBar.textContent = 'Ably konnte nicht geladen werden';
       return;
     }
 
-    ably.connection.on('connected', () => {
+    const onConnected = () => {
       statusBar.textContent = 'live verbunden';
       setTimeout(()=>{ if(statusBar.textContent === 'live verbunden') statusBar.textContent = ''; }, 2000);
-    });
+    };
+    ably.connection.on('connected', onConnected);
+    if(ably.connection.state === 'connected') onConnected();
     ably.connection.on('disconnected', () => {
       statusBar.textContent = 'Verbindung unterbrochen – versuche erneut …';
     });
@@ -1789,25 +1804,104 @@
   }
 
   // --- Code gate ---
+  // Start-PIN. Sie gilt nur, solange in der Admin-Ansicht noch keine eigene PIN gesetzt wurde.
+  // Die eigene PIN liegt verschlüsselt (Prüfwert) im Kanal <Name>:admincode und gilt auf allen Geräten.
   const ADMIN_CODE = '1234';
+  const K_CODE = 'adm_code_check', K_OK = 'adm_ok';
   const codeGate = document.getElementById('codeGate');
   const adminContent = document.getElementById('adminContent');
   const codeError = document.getElementById('codeError');
   const digitInputs = Array.from(document.querySelectorAll('.code-digit'));
+  let codeRec = null; // { salt, h, ts } oder null = Start-PIN
+  try{ codeRec = JSON.parse(lsGet(K_CODE) || 'null'); }catch(e){ codeRec = null; }
+  let unlocked = false, checking = false;
 
-  function checkCode(){
-    const entered = digitInputs.map(inp => inp.value).join('');
-    if(entered.length < 4) return;
-    if(entered === ADMIN_CODE){
-      try{ sessionStorage.setItem('adm_ok', '1'); }catch(e){}
-      unlock();
-    }else{
-      codeError.textContent = 'Falscher Code.';
-      digitInputs.forEach(inp => { inp.value = ''; inp.style.outline = '2px solid var(--clay)'; });
-      digitInputs[0].focus();
+  async function hashCode(code, salt){
+    const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(code), 'PBKDF2', false, ['deriveBits']);
+    return b64url(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: new TextEncoder().encode(salt), iterations: 200000 }, key, 256));
+  }
+  async function codeMatches(code){ return codeRec ? (await hashCode(code, codeRec.salt)) === codeRec.h : code === ADMIN_CODE; }
+  const sessionMark = () => codeRec ? codeRec.h : '1';
+  const ssGet = (k) => { try{ return sessionStorage.getItem(k); }catch(e){ return null; } };
+  const ssSet = (k, v) => { try{ sessionStorage.setItem(k, v); }catch(e){} };
+
+  function takeCodeRec(d){
+    if(!d || typeof d.h !== 'string' || typeof d.salt !== 'string') return;
+    if(codeRec && (d.ts || 0) <= (codeRec.ts || 0)) return;
+    codeRec = { salt: d.salt, h: d.h, ts: d.ts || 0 };
+    lsSet(K_CODE, JSON.stringify(codeRec));
+    // PIN wurde auf einem anderen Gerät geändert: hier neu anmelden
+    if(unlocked && ssGet(K_OK) !== sessionMark()){
+      try{ sessionStorage.removeItem(K_OK); }catch(e){}
+      location.reload();
     }
   }
+  // true, sobald sicher ist, ob es eine eigene PIN gibt; false ohne Verbindung
+  const codeLoaded = (async () => {
+    for(let i = 0; i < 60 && typeof Ably === 'undefined'; i++) await new Promise(r => setTimeout(r, 150));
+    if(typeof Ably === 'undefined') return false;
+    try{ ably = ably || new Ably.Realtime({ key: ABLY_KEY }); }catch(e){ return false; }
+    return new Promise((resolve) => {
+      const ch = ably.channels.get(CHANNEL_NAME + ':admincode', { params: { rewind: '1' } });
+      ch.subscribe('code', (msg) => { takeCodeRec(msg.data); resolve(true); }, (err) => {
+        // verbunden: eine gespeicherte PIN kommt sofort nach, sonst gibt es keine
+        if(err) resolve(false); else setTimeout(() => resolve(true), 1500);
+      });
+      setTimeout(() => resolve(false), 12000);
+    });
+  })();
 
+  function gateError(text){
+    codeError.textContent = text;
+    digitInputs.forEach(inp => { inp.value = ''; inp.disabled = false; inp.style.outline = '2px solid var(--neon)'; });
+    digitInputs[0].focus();
+  }
+  async function checkCode(){
+    const entered = digitInputs.map(inp => inp.value).join('');
+    if(entered.length < 4 || checking) return;
+    checking = true;
+    digitInputs.forEach(inp => { inp.disabled = true; });
+    codeError.textContent = 'Prüfe …';
+    try{
+      const online = await codeLoaded;
+      if(!online && !codeRec){ gateError('Keine Verbindung. Bitte Internet prüfen und die Seite neu laden.'); return; }
+      if(await codeMatches(entered)){
+        ssSet(K_OK, sessionMark());
+        codeError.textContent = '';
+        unlock();
+      }else gateError('Falscher Code.');
+    }catch(e){ gateError('Prüfung nicht möglich: ' + e.message); }
+    finally{ checking = false; }
+  }
+
+  document.getElementById('pinSave').addEventListener('click', async () => {
+    const btn = document.getElementById('pinSave'), msg = document.getElementById('pinMsg');
+    const [o, n, n2] = ['pinOld', 'pinNew', 'pinNew2'].map(id => document.getElementById(id));
+    const say = (text, cls) => { msg.textContent = text; msg.className = 'add-msg ' + (cls || ''); };
+    if(!/^\d{4}$/.test(n.value)) return say('Die neue PIN muss aus genau 4 Ziffern bestehen.', 'err');
+    if(n.value !== n2.value) return say('Die beiden neuen PINs sind nicht gleich.', 'err');
+    btn.disabled = true;
+    try{
+      say('Prüfe …');
+      if(!(await codeLoaded)) return say('Keine Verbindung. Bitte Seite neu laden und nochmal versuchen.', 'err');
+      if(!(await codeMatches(o.value))) return say('Die bisherige PIN stimmt nicht.', 'err');
+      if(o.value === n.value) return say('Das ist schon die aktuelle PIN.', 'err');
+      const salt = randStr(16);
+      const rec = { salt, h: await hashCode(n.value, salt), ts: Math.max(Date.now(), ((codeRec && codeRec.ts) || 0) + 1) };
+      ssSet(K_OK, rec.h); // dieses Fenster bleibt angemeldet
+      try{
+        await new Promise((res, rej) => {
+          const to = setTimeout(() => rej(new Error('keine Antwort')), 10000);
+          ably.channels.get(CHANNEL_NAME + ':admincode').publish('code', rec, (err) => { clearTimeout(to); if(err) rej(err); else res(); });
+        });
+      }catch(e){ if(!codeRec || codeRec.h !== rec.h) ssSet(K_OK, sessionMark()); throw e; }
+      takeCodeRec(rec);
+      [o, n, n2].forEach(i => { i.value = ''; });
+      say('✓ Die Admin-PIN ist geändert. Gut merken!', 'ok');
+    }catch(e){ say('Die PIN konnte nicht geändert werden (' + e.message + '). Es gilt die bisherige.', 'err'); }
+    finally{ btn.disabled = false; }
+  });
+  ['pinOld', 'pinNew', 'pinNew2'].forEach(id => document.getElementById(id).addEventListener('input', (e) => { e.target.value = e.target.value.replace(/\D/g, '').slice(0, 4); }));
   digitInputs.forEach((inp, i) => {
     inp.addEventListener('input', () => {
       inp.value = inp.value.replace(/\D/g, '').slice(0,1);
@@ -1826,6 +1920,7 @@
   });
 
   function unlock(){
+    unlocked = true;
     codeGate.style.display = 'none';
     adminContent.style.display = 'block';
     startAblyConnection();
@@ -1833,9 +1928,7 @@
   }
 
   // Nach der Rückkehr von Spotify (gleicher Tab) nicht erneut nach dem Code fragen
-  let unlocked = false;
-  try{ unlocked = sessionStorage.getItem('adm_ok') === '1'; }catch(e){}
-  if(unlocked) unlock();
+  if(ssGet(K_OK) === sessionMark()) unlock();
   else digitInputs[0].focus();
 })();
 </script>
