@@ -427,7 +427,10 @@
   .sp-target h4{ margin:0; font-size:0.95rem; }
   .sp-host{ margin-top:16px; padding-top:14px; border-top:1px solid var(--line); }
   .sp-host h4{ margin:0; font-size:0.95rem; }
-  .sp-host select, .sp-target select{
+  .sp-del{ margin-top:16px; padding-top:14px; border-top:1px solid var(--line); }
+  .sp-del summary{ cursor:pointer; font-weight:700; font-size:0.95rem; }
+  .btn-small.sp-danger{ background:var(--neon); color:#1a0510; }
+  .sp-host select, .sp-target select, .sp-del select{
     flex:1; min-width:180px; padding:9px 10px; border-radius:8px; border:1px solid var(--line);
     background:#1f1f2a; color:var(--text); font-family:'Space Grotesk', sans-serif; font-size:0.9rem;
   }
@@ -520,6 +523,24 @@
       </div>
       <div class="sp-preview" id="spPreview" style="display:none;"></div>
       <div class="sp-list" id="spList"></div>
+      <details class="sp-del" id="spDel">
+        <summary>🗑️ Songs aus der Playlist löschen</summary>
+        <p class="sp-info">Löscht Songs nur aus der Spotify-Playlist. Der Wunsch des Gastes bleibt in der Liste und wird beim nächsten Suchen wieder vorgeschlagen. Soll er ganz weg, unten beim Gast zusätzlich auf ✕ klicken.</p>
+        <div class="sp-row">
+          <select id="spDelSel" aria-label="Playlist, aus der gelöscht wird"><option value="">– Playlist wählen –</option></select>
+          <button class="btn-small secondary" id="spDelLoad">Songs laden</button>
+        </div>
+        <div id="spDelMain" style="display:none;">
+          <div class="sp-row"><input type="text" id="spDelFilter" placeholder="Song, Künstler oder Gast suchen …" autocomplete="off" aria-label="Songs in der Playlist suchen"></div>
+          <div class="sp-list" id="spDelList"></div>
+        </div>
+        <div class="sp-row" style="margin-top:10px;">
+          <button class="btn-small sp-danger" id="spDelGo" style="display:none;">🗑️ Löschen</button>
+          <button class="btn-small secondary" id="spDelNone" style="display:none;">Auswahl aufheben</button>
+          <button class="btn-small secondary" id="spDelUndo" style="display:none;">↩️ Rückgängig</button>
+        </div>
+        <div class="sp-msg" id="spDelMsg"></div>
+      </details>
       <div class="sp-host">
         <h4>🎵 Playlist der Gastgeberin (Abgleich beim Wünschen)</h4>
         <p class="sp-info">Gäste sehen beim Eintragen sofort, ob ihr Song schon in dieser Playlist ist, und können bei ähnlichen Treffern ihren Song antippen. An die Gäste gehen nur Titel und Künstler.</p>
@@ -1028,7 +1049,7 @@
   }
 
   function spLogout(message){
-    spToken = null; lsDel(SK.token); spRows = [];
+    spToken = null; lsDel(SK.token); spRows = []; delData = null; delSel.clear(); delUndo.length = 0; delRender();
     spUi(); spMsg(message || '', message ? 'err' : '');
   }
 
@@ -1128,13 +1149,15 @@
   const trackLabel = (tr) => [tr.name, (tr.artists || []).map(a => a.name).filter(Boolean).join(', ')].filter(Boolean).join(' – ');
   // Alle Einträge der Ziel-Playlist in ihrer Reihenfolge. Auch leere Einträge zählen mit, sonst stimmen die Positionen nicht.
   async function spPlaylistEntries(){
+    if(!spPlaylist) return [];
+    try{ return await readEntries(spPlaylist.id); }
+    catch(e){ if(e.status === 404){ spPlaylist = null; lsDel(SK.playlist); return []; } throw e; }
+  }
+  async function readEntries(id){
     const list = [];
-    if(!spPlaylist) return list;
-    let path = '/playlists/' + encodeURIComponent(spPlaylist.id) + '/items?limit=50';
+    let path = '/playlists/' + encodeURIComponent(id) + '/items?limit=50';
     while(path){
-      let d;
-      try{ d = await spApi(path); }
-      catch(e){ if(e.status === 404){ spPlaylist = null; lsDel(SK.playlist); return []; } throw e; }
+      const d = await spApi(path);
       (d.items || []).forEach(en => {
         const it = en && (en.item || en.track);
         list.push(it && it.uri ? { uri: it.uri, key: it.name ? trackKey(it) : '', label: trackLabel(it) } : { uri: '', key: '', label: '(nicht verfügbar)' });
@@ -1431,6 +1454,148 @@
     }
   }
 
+  // ---------- Songs aus der Playlist löschen ----------
+  let delData = null;           // { id, name, entries }
+  const delSel = new Set();     // ausgewählte Song-Kennungen
+  const delUndo = [];           // [{ id, name, items:[{uri, index, label}] }], neueste zuletzt
+  function delMsg(text, cls){ const el = sp$('spDelMsg'); el.textContent = text || ''; el.className = 'sp-msg' + (cls ? ' ' + cls : ''); }
+  const isRemovable = (uri) => /^spotify:(track|episode):/.test(uri); // lokale Dateien gehen nur in der Spotify-App
+  function delWisher(x){
+    const [title, artist] = x.key.split('|');
+    if(!title) return '';
+    return [...new Set(tracks.filter(t => spNorm(t.title) === title && (!t.artist || spSim(spNorm(t.artist), artist) >= 0.7)).map(t => t.guestName || 'Unbekannt'))].join(', ');
+  }
+  function delRender(){
+    const main = sp$('spDelMain'), list = sp$('spDelList');
+    main.style.display = delData ? 'block' : 'none';
+    if(delData){
+      const byUri = new Map(); // mehrfach vorhandene Songs nur einmal zeigen
+      delData.entries.forEach((x, i) => {
+        if(!x.uri) return;
+        if(byUri.has(x.uri)) byUri.get(x.uri).n++;
+        else byUri.set(x.uri, { x, no: i + 1, n: 1, who: delWisher(x) });
+      });
+      const q = sp$('spDelFilter').value.trim().toLowerCase();
+      const rows = [...byUri.values()].filter(r => !q || (r.x.label + ' ' + r.who).toLowerCase().includes(q));
+      const MAX = 300;
+      list.innerHTML = rows.slice(0, MAX).map(r => `<label class="sp-item">
+        <input type="checkbox" data-uri="${escapeHtml(r.x.uri)}" ${delSel.has(r.x.uri) ? 'checked' : ''} ${isRemovable(r.x.uri) ? '' : 'disabled'}>
+        <span class="txt"><span class="found">${r.no}. ${escapeHtml(r.x.label)}</span>${r.who ? `<br><span class="wish">🎂 Wunsch von ${escapeHtml(r.who)}</span>` : ''}${isRemovable(r.x.uri) ? '' : '<br><span class="wish">Lokale Datei, bitte in der Spotify-App löschen</span>'}</span>
+        ${r.n > 1 ? `<span class="tag unsure">${r.n}× drin</span>` : ''}
+      </label>`).join('') + (rows.length > MAX ? `<p class="sp-info">… und ${rows.length - MAX} weitere. Bitte oben suchen.</p>` : '') || '<p class="sp-info">Keine Songs gefunden.</p>';
+      list.querySelectorAll('[data-uri]').forEach(cb => cb.addEventListener('change', () => {
+        if(cb.checked) delSel.add(cb.dataset.uri); else delSel.delete(cb.dataset.uri);
+        delUi();
+      }));
+    }
+    delUi();
+  }
+  function delUi(){
+    const n = delSel.size, last = delUndo[delUndo.length - 1];
+    sp$('spDelGo').style.display = delData && n ? '' : 'none';
+    sp$('spDelGo').textContent = '🗑️ ' + n + (n === 1 ? ' Song' : ' Songs') + ' löschen';
+    sp$('spDelNone').style.display = delData && n ? '' : 'none';
+    sp$('spDelUndo').style.display = last ? '' : 'none';
+    if(last) sp$('spDelUndo').textContent = '↩️ Rückgängig (' + last.items.length + (last.items.length === 1 ? ' Song' : ' Songs') + ' zurück in „' + last.name + '“)';
+    ['spDelLoad', 'spDelGo', 'spDelNone', 'spDelUndo', 'spDelSel'].forEach(id => { sp$(id).disabled = spBusy; });
+    sp$('spDelList').querySelectorAll('input').forEach(i => { i.disabled = spBusy || !isRemovable(i.dataset.uri); });
+  }
+  function delErr(e){
+    if(e.status === 403) return 'Spotify erlaubt das nicht (403). Löschen geht nur in Playlists, die dem verbundenen Spotify-Konto gehören.';
+    if(e.status === 404) return 'Diese Playlist gibt es nicht mehr.';
+    return spErrText(e);
+  }
+  // Vorschau und Suchergebnis passen nach einer Änderung nicht mehr
+  function delSyncRows(id, uris, status){
+    if(!spPlaylist || spPlaylist.id !== id || !spRows.length) return;
+    spRows.forEach(r => { if(r.track && uris.has(r.track.uri) && (r.status === 'in' || r.status === 'ok')){ r.status = status; r.checked = false; } });
+    spRenderRows();
+  }
+  async function delLoad(){
+    const sel = sp$('spDelSel'), id = sel.value;
+    if(spBusy) return;
+    if(!id){ delMsg('Bitte zuerst eine Playlist wählen.', 'err'); return; }
+    spBusy = true; delData = null; delSel.clear(); delRender(); spUi();
+    try{
+      delMsg('Lese die Playlist …');
+      const name = sel.options[sel.selectedIndex].dataset.name || 'Playlist';
+      const entries = await readEntries(id);
+      delData = { id, name, entries };
+      sp$('spDelFilter').value = '';
+      delMsg(entries.length + (entries.length === 1 ? ' Song' : ' Songs') + ' in „' + name + '“. Zum Löschen anhaken.', 'good');
+    }catch(e){
+      if(e.message !== 'nicht verbunden') delMsg(delErr(e), 'err');
+    }finally{
+      spBusy = false; spUi(); delRender();
+    }
+  }
+  async function delGo(){
+    if(spBusy || !delData || !delSel.size) return;
+    const { id, name } = delData, uris = new Set(delSel);
+    const picked = delData.entries.filter((x, i, a) => uris.has(x.uri) && a.findIndex(y => y.uri === x.uri) === i);
+    const multi = picked.some(x => delData.entries.filter(y => y.uri === x.uri).length > 1);
+    const show = picked.slice(0, 12).map(x => '• ' + x.label).join('\n') + (picked.length > 12 ? '\n… und ' + (picked.length - 12) + ' weitere' : '');
+    if(!confirm((picked.length === 1 ? 'Diesen Song' : 'Diese ' + picked.length + ' Songs') + ' aus „' + name + '“ löschen?\n\n' + show + (multi ? '\n\nSongs, die mehrfach drin sind, werden überall gelöscht.' : ''))) return;
+    spBusy = true; spUi(); delUi();
+    let before = null, error = null;
+    try{
+      delMsg('Lösche …');
+      before = await readEntries(id); // neuester Stand, damit „Rückgängig“ die richtigen Stellen kennt
+      const list = [...uris];
+      for(let i = 0; i < list.length; i += 100)
+        await spApi(itemsPath(id), { method: 'DELETE', body: JSON.stringify({ items: list.slice(i, i + 100).map(uri => ({ uri })) }) });
+    }catch(e){ error = e; }
+    try{
+      if(before){
+        // Nachsehen, was wirklich weg ist
+        const after = await readEntries(id);
+        const left = new Map();
+        after.forEach(x => left.set(x.uri, (left.get(x.uri) || 0) + 1));
+        const gone = [], goneUris = new Set();
+        before.forEach((x, index) => {
+          if(!uris.has(x.uri)) return;
+          const l = left.get(x.uri) || 0;
+          if(l > 0) left.set(x.uri, l - 1); else { gone.push({ uri: x.uri, index, label: x.label }); goneUris.add(x.uri); }
+        });
+        if(gone.length) delUndo.push({ id, name, items: gone });
+        delData = { id, name, entries: after };
+        const still = after.filter(x => uris.has(x.uri)).length;
+        delSel.clear();
+        after.forEach(x => { if(uris.has(x.uri)) delSel.add(x.uri); });
+        delSyncRows(id, new Set([...goneUris].filter(u => !after.some(x => x.uri === u))), 'ok');
+        if(!error) delMsg(still ? gone.length + ' gelöscht, ' + still + ' noch drin. Bitte nochmal „Löschen“ klicken.' : '✓ ' + gone.length + (gone.length === 1 ? ' Song' : ' Songs') + ' aus „' + name + '“ gelöscht.', still ? 'err' : 'good');
+        else if(error.message !== 'nicht verbunden') delMsg(delErr(error) + (gone.length ? ' ' + gone.length + ' wurden schon gelöscht.' : ' Es wurde nichts gelöscht.'), 'err');
+      }else if(error && error.message !== 'nicht verbunden') delMsg(delErr(error), 'err');
+    }catch(e){
+      if(e.message !== 'nicht verbunden') delMsg('Konnte danach nicht nachsehen, was gelöscht wurde. Bitte „Songs laden“ klicken. ' + delErr(e), 'err');
+    }finally{
+      spBusy = false; spUi(); delRender();
+    }
+  }
+  async function delUndoLast(){
+    const u = delUndo[delUndo.length - 1];
+    if(spBusy || !u) return;
+    spBusy = true; spUi(); delUi();
+    const back = new Set();
+    try{
+      let len = (await readEntries(u.id)).length;
+      const all = u.items.length;
+      while(u.items.length){ // von vorne nach hinten, so stimmt jede alte Stelle wieder
+        const x = u.items[0];
+        delMsg('Hole zurück … ' + (all - u.items.length + 1) + ' / ' + all);
+        await spApi(itemsPath(u.id), { method: 'POST', body: JSON.stringify({ uris: [x.uri], position: Math.min(x.index, len) }) });
+        u.items.shift(); back.add(x.uri); len++;
+      }
+      delUndo.pop();
+      delMsg('↩️ ' + all + (all === 1 ? ' Song ist' : ' Songs sind') + ' wieder in „' + u.name + '“, an der alten Stelle.', 'good');
+    }catch(e){
+      if(e.message !== 'nicht verbunden') delMsg(delErr(e) + ' Nochmal „Rückgängig“ klicken holt den Rest zurück.', 'err');
+    }
+    delSyncRows(u.id, back, 'in');
+    try{ if(delData && delData.id === u.id) delData.entries = await readEntries(u.id); }catch(e){}
+    spBusy = false; spUi(); delRender();
+  }
+
   async function spAddSelected(){
     if(spBusy) return;
     const uris = [...new Set(spRows.filter(r => r.checked && r.track).map(r => r.track.uri))];
@@ -1498,6 +1663,7 @@
     sp$('spTop').style.display = mix ? '' : 'none';
     sp$('spTop').disabled = spBusy || !spRows.some(r => r.track && (r.checked || r.status === 'in'));
     sp$('spMixSet').disabled = spBusy || !on;
+    delUi();
     sp$('spNew').textContent = mix ? 'Doch eine eigene Playlist verwenden' : 'Nächstes Mal neue Playlist anlegen';
   }
 
@@ -1505,6 +1671,17 @@
   sp$('spSearch').addEventListener('click', spSearchAll);
   sp$('spAdd').addEventListener('click', spAddSelected);
   sp$('spTop').addEventListener('click', spTopPreview);
+  sp$('spDelLoad').addEventListener('click', delLoad);
+  sp$('spDelSel').addEventListener('change', () => { if(sp$('spDelSel').value) delLoad(); });
+  sp$('spDelFilter').addEventListener('input', delRender);
+  sp$('spDelGo').addEventListener('click', delGo);
+  sp$('spDelNone').addEventListener('click', () => { delSel.clear(); delRender(); });
+  sp$('spDelUndo').addEventListener('click', delUndoLast);
+  sp$('spDel').addEventListener('toggle', () => {
+    const sel = sp$('spDelSel');
+    // Ziel-Playlist vorauswählen
+    if(sp$('spDel').open && !sel.value && spPlaylist && !spPlaylist.copy && [...sel.options].some(o => o.value === spPlaylist.id)){ sel.value = spPlaylist.id; delLoad(); }
+  });
   sp$('spMixSet').addEventListener('click', spMixSet); sp$('spMixSel').addEventListener('change', () => { sp$('spMixLink').value = ''; });
   sp$('spLogout').addEventListener('click', () => { if(confirm('Spotify-Verbindung auf diesem Gerät trennen? Die Playlist in Spotify bleibt erhalten.')) spLogout(); });
   sp$('spNew').addEventListener('click', () => {
@@ -1533,9 +1710,9 @@
       }
       const opts = list.map(p => {
         const n = (p.items && p.items.total) || (p.tracks && p.tracks.total);
-        return `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name || p.id)}${n != null ? ' (' + n + ' Songs)' : ''}</option>`;
+        return `<option value="${escapeHtml(p.id)}" data-name="${escapeHtml(p.name || p.id).replace(/"/g, '&quot;')}">${escapeHtml(p.name || p.id)}${n != null ? ' (' + n + ' Songs)' : ''}</option>`;
       }).join('');
-      ['spHostSel', 'spMixSel'].forEach(id => {
+      ['spHostSel', 'spMixSel', 'spDelSel'].forEach(id => {
         const sel = sp$(id), old = sel.value;
         sel.innerHTML = '<option value="">– ' + (id === 'spMixSel' ? 'Playlist vom Geburtstagskind wählen' : 'Playlist wählen') + ' –</option>' + opts;
         sel.value = old && list.some(p => p.id === old) ? old : '';
