@@ -415,9 +415,11 @@
   .tag.unsure{ background:rgba(255,207,92,0.15); color:var(--gold); }
   .tag.none{ background:rgba(255,61,122,0.15); color:var(--neon); }
   .tag.in{ background:rgba(77,227,255,0.12); color:var(--neon2); }
+  .sp-target{ margin-bottom:14px; padding-bottom:8px; border-bottom:1px solid var(--line); }
+  .sp-target h4{ margin:0; font-size:0.95rem; }
   .sp-host{ margin-top:16px; padding-top:14px; border-top:1px solid var(--line); }
   .sp-host h4{ margin:0; font-size:0.95rem; }
-  .sp-host select{
+  .sp-host select, .sp-target select{
     flex:1; min-width:180px; padding:9px 10px; border-radius:8px; border:1px solid var(--line);
     background:#1f1f2a; color:var(--text); font-family:'Space Grotesk', sans-serif; font-size:0.9rem;
   }
@@ -484,11 +486,20 @@
   </details>
   <div class="sp-panel" id="spPanel">
     <div class="sp-head"><b>🎧 Wünsche in eine Spotify-Playlist</b><span class="sp-state" id="spState">nicht verbunden</span></div>
-    <p class="sp-info" id="spInfo">Sucht alle Wünsche bei Spotify und legt sie in einer Playlist in deinem Spotify-Konto ab. Vorher siehst du eine Vorschau und kannst falsche Treffer abwählen. Später einfach nochmal drücken, dann kommen nur neue Wünsche dazu.</p>
+    <p class="sp-info" id="spInfo">Sucht alle Wünsche bei Spotify und mischt sie unter die Playlist vom Geburtstagskind oder legt sie in einer eigenen Playlist ab. Vorher siehst du eine Vorschau und kannst falsche Treffer abwählen. Später einfach nochmal drücken, dann kommen nur neue Wünsche dazu.</p>
     <div class="sp-row" id="spConnectRow">
       <button class="btn-small sp" id="spConnect">Mit Spotify verbinden</button>
     </div>
     <div id="spMain" style="display:none;">
+      <div class="sp-target">
+        <h4>📍 Wohin kommen die Wünsche?</h4>
+        <p class="sp-info" id="spTargetInfo"></p>
+        <div class="sp-row">
+          <select id="spMixSel" aria-label="Playlist zum Untermischen"><option value="">– Playlist vom Geburtstagskind wählen –</option></select>
+        </div>
+        <div class="sp-row"><input type="text" id="spMixLink" placeholder="oder Spotify-Link der Playlist einfügen" aria-label="Spotify-Link der Playlist zum Untermischen"></div>
+        <div class="sp-row"><button class="btn-small sp" id="spMixSet">🔀 Wünsche in diese Playlist mischen</button></div>
+      </div>
       <div class="sp-row">
         <input type="text" id="spName" value="Peti wird 60 🎂" maxlength="100" aria-label="Name der Playlist">
         <button class="btn-small sp" id="spSearch">🔎 Wünsche bei Spotify suchen</button>
@@ -508,7 +519,6 @@
         </div>
         <div class="sp-row"><input type="text" id="spHostLink" placeholder="oder Spotify-Link einer Playlist einfügen" aria-label="Spotify-Link der Playlist"></div>
         <div class="sp-row"><input type="text" id="spHostOwner" placeholder="Name für die Gäste, z. B. Petra" maxlength="40" aria-label="Name der Gastgeberin"></div>
-        <label class="sp-check"><input type="checkbox" id="spHostTarget"> Wünsche auch direkt in diese Playlist übertragen (nur bei eigenen Playlists)</label>
         <div class="sp-row" style="margin-top:8px;">
           <button class="btn-small sp" id="spHostSend">✅ Für den Abgleich übernehmen</button>
           <button class="btn-small secondary" id="spHostOff">Abgleich ausschalten</button>
@@ -1104,20 +1114,111 @@
     return best ? { status: 'unsure', track: best } : { status: 'none', track: null };
   }
 
-  async function spPlaylistUris(){
-    const uris = new Set();
-    if(!spPlaylist) return uris;
+  const trackKey = (tr) => spNorm(tr.name) + '|' + spNorm(tr.artists && tr.artists[0] && tr.artists[0].name);
+  // Alle Einträge der Ziel-Playlist in ihrer Reihenfolge. Auch leere Einträge zählen mit, sonst stimmen die Positionen nicht.
+  async function spPlaylistEntries(){
+    const list = [];
+    if(!spPlaylist) return list;
     let path = '/playlists/' + encodeURIComponent(spPlaylist.id) + '/items?limit=50';
     while(path){
       let d;
       try{ d = await spApi(path); }
-      catch(e){ if(e.status === 404){ spPlaylist = null; lsDel(SK.playlist); return uris; } throw e; }
-      (d.items || []).forEach(en => { const it = en && (en.item || en.track); if(it && it.uri) uris.add(it.uri); });
+      catch(e){ if(e.status === 404){ spPlaylist = null; lsDel(SK.playlist); return []; } throw e; }
+      (d.items || []).forEach(en => {
+        const it = en && (en.item || en.track);
+        list.push(it && it.uri ? { uri: it.uri, key: it.name ? trackKey(it) : '' } : { uri: '', key: '' });
+      });
       path = d.next ? d.next.replace('https://api.spotify.com/v1', '') : null;
     }
-    return uris;
+    return list;
   }
 
+  // Gleichmäßig verteilte Einfüge-Stellen mit etwas Zufall, nie ganz am Anfang
+  function mixPositions(total, n){
+    const step = total / n;
+    return Array.from({ length: n }, (_, k) => {
+      const p = Math.round((k + 0.5) * step + (Math.random() - 0.5) * 0.6 * step);
+      return Math.max(Math.min(1, total), Math.min(total, p));
+    });
+  }
+  function shuffled(a){
+    a = a.slice();
+    for(let i = a.length - 1; i > 0; i--){ const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+    return a;
+  }
+  const itemsPath = (id) => '/playlists/' + encodeURIComponent(id) + '/items';
+  function markAdded(uris){
+    spRows.forEach(r => { if(r.checked && r.track && uris.includes(r.track.uri)){ r.status = 'in'; r.checked = false; } });
+  }
+  async function spCreate(name){
+    const pl = await spApi('/me/playlists', { method: 'POST', body: JSON.stringify({ name, public: false, description: 'Songwünsche der Gäste' }) });
+    return { id: pl.id, url: (pl.external_urls && pl.external_urls.spotify) || ('https://open.spotify.com/playlist/' + pl.id), name: pl.name || name };
+  }
+
+  // Ziel festlegen: Playlist, in die die Wünsche gemischt werden
+  async function spMixSet(){
+    if(spBusy) return;
+    const id = playlistIdFrom(sp$('spMixLink').value) || sp$('spMixSel').value;
+    if(!id){ spMsg('Bitte zuerst die Playlist vom Geburtstagskind auswählen oder ihren Link einfügen.', 'err'); return; }
+    spBusy = true; spUi();
+    let ok = false;
+    try{
+      spMsg('Prüfe die Playlist …');
+      const meta = await spApi('/playlists/' + encodeURIComponent(id));
+      const me = await spApi('/me');
+      const foreign = !!(meta.owner && meta.owner.id !== me.id && !meta.collaborative);
+      if(foreign && !confirm('„' + (meta.name || 'Diese Playlist') + '“ gehört einem anderen Spotify-Konto. Darin kann diese Seite nichts ändern.\n\nSoll beim Übertragen stattdessen in deinem Konto eine neue Playlist entstehen, in der alle Songs daraus UND die Wünsche gemischt sind?')){
+        spMsg('Abgebrochen. Tipp: Mit dem Spotify-Konto verbinden, dem die Playlist gehört.', '');
+        return;
+      }
+      spPlaylist = { id, url: (meta.external_urls && meta.external_urls.spotify) || ('https://open.spotify.com/playlist/' + id), name: meta.name || 'Playlist', mix: true, copy: foreign };
+      lsSet(SK.playlist, JSON.stringify(spPlaylist));
+      spRows = []; spRenderRows();
+      ok = true;
+    }catch(e){
+      if(e.message !== 'nicht verbunden') spMsg(spErrText(e), 'err');
+    }finally{
+      spBusy = false; spUi();
+    }
+    if(ok) await spSearchAll();
+  }
+
+  async function spMixIn(uris){
+    spMsg('Lese die Playlist …');
+    const entries = await spPlaylistEntries();
+    if(!spPlaylist) throw new Error('Die Playlist gibt es nicht mehr. Bitte neu auswählen.');
+    const have = new Set(entries.map(e => e.uri));
+    const add = shuffled(uris.filter(u => !have.has(u)));
+    const pos = mixPositions(entries.length, add.length);
+
+    if(spPlaylist.copy){
+      // Fremde Playlist: neue, gemischte Playlist im eigenen Konto. Lokale Dateien kann Spotify nicht kopieren.
+      const all = [];
+      let k = 0;
+      for(let i = 0; i <= entries.length; i++){
+        while(k < add.length && pos[k] <= i) all.push(add[k++]);
+        if(i < entries.length && /^spotify:(track|episode):/.test(entries[i].uri)) all.push(entries[i].uri);
+      }
+      const pl = await spCreate((spPlaylist.name + ' + Wünsche').slice(0, 100));
+      for(let i = 0; i < all.length; i += 100){
+        spMsg('Lege die gemischte Playlist an … ' + Math.min(i + 100, all.length) + ' / ' + all.length);
+        await spApi(itemsPath(pl.id), { method: 'POST', body: JSON.stringify({ uris: all.slice(i, i + 100) }) });
+      }
+      spPlaylist = Object.assign(pl, { mix: true, copy: false });
+      lsSet(SK.playlist, JSON.stringify(spPlaylist));
+      markAdded(uris);
+      return add.length;
+    }
+
+    // Von hinten nach vorne einfügen, damit die vorderen Stellen gültig bleiben
+    for(let k = add.length - 1; k >= 0; k--){
+      spMsg('Mische Songs unter … ' + (add.length - k) + ' / ' + add.length);
+      await spApi(itemsPath(spPlaylist.id), { method: 'POST', body: JSON.stringify({ uris: [add[k]], position: pos[k] }) });
+      markAdded([add[k]]); // sofort merken: bricht es ab, geht es beim nächsten Mal hier weiter
+    }
+    markAdded(uris);
+    return add.length;
+  }
   async function spSearchAll(){
     if(spBusy) return;
     if(!tracks.length){ spMsg('Noch keine Wünsche vorhanden.', 'err'); return; }
@@ -1133,7 +1234,9 @@
       });
       const wishes = [...byKey.values()].filter(w => w.title || w.artist);
       spMsg('Prüfe die Playlist …');
-      const inList = await spPlaylistUris();
+      const entries = await spPlaylistEntries();
+      const inList = new Set(entries.map(x => x.uri).filter(Boolean));
+      const inKeys = new Set(entries.map(x => x.key).filter(Boolean)); // gleicher Song in anderer Fassung/Album
       const seenUris = new Set();
       spRows = [];
       let i = 0;
@@ -1142,7 +1245,7 @@
         spMsg('Suche bei Spotify … ' + i + ' / ' + wishes.length);
         const r = await spFind(w);
         const row = Object.assign({}, w, r);
-        if(row.track && inList.has(row.track.uri)) row.status = 'in';
+        if(row.track && (inList.has(row.track.uri) || (row.status === 'ok' && inKeys.has(trackKey(row.track))))) row.status = 'in';
         else if(row.track && seenUris.has(row.track.uri)) row.status = 'dup';
         if(row.track) seenUris.add(row.track.uri);
         row.checked = row.status === 'ok';
@@ -1193,6 +1296,12 @@
     if(!uris.length){ spMsg('Nichts ausgewählt.', 'err'); return; }
     spBusy = true; spUi();
     try{
+      if(spPlaylist && spPlaylist.mix){
+        const n = await spMixIn(uris);
+        spRenderRows();
+        spMsg('🔀 ' + n + (n === 1 ? ' Wunsch' : ' Wünsche') + ' unter „' + spPlaylist.name + '“ gemischt ✓', 'good');
+        return;
+      }
       if(spPlaylist){
         try{ await spApi('/playlists/' + encodeURIComponent(spPlaylist.id) + '/items?limit=1'); }
         catch(e){ if(e.status === 404){ spPlaylist = null; lsDel(SK.playlist); } else throw e; }
@@ -1200,8 +1309,7 @@
       if(!spPlaylist){
         spMsg('Lege Playlist an …');
         const name = sp$('spName').value.trim() || 'Peti wird 60 🎂';
-        const pl = await spApi('/me/playlists', { method: 'POST', body: JSON.stringify({ name, public: false, description: 'Songwünsche der Gäste' }) });
-        spPlaylist = { id: pl.id, url: (pl.external_urls && pl.external_urls.spotify) || ('https://open.spotify.com/playlist/' + pl.id), name: pl.name || name };
+        spPlaylist = await spCreate(name);
         lsSet(SK.playlist, JSON.stringify(spPlaylist));
       }
       for(let i = 0; i < uris.length; i += 100){
@@ -1212,6 +1320,7 @@
       spRenderRows();
       spMsg(uris.length + (uris.length === 1 ? ' Song' : ' Songs') + ' in „' + spPlaylist.name + '“ übertragen ✓', 'good');
     }catch(e){
+      if(spRows.length) spRenderRows();
       if(e.message !== 'nicht verbunden') spMsg(spErrText(e), 'err');
     }finally{
       spBusy = false; spUi();
@@ -1236,14 +1345,25 @@
     sp$('spNew').style.display = spPlaylist && on ? '' : 'none';
     sp$('spName').disabled = !!spPlaylist;
     if(spPlaylist) sp$('spName').value = spPlaylist.name;
+    const mix = !!(spPlaylist && spPlaylist.mix);
+    sp$('spTargetInfo').textContent = !mix
+      ? 'Im Moment: in eine eigene Playlist „' + (spPlaylist ? spPlaylist.name : sp$('spName').value) + '“. Wähle hier die Playlist vom Geburtstagskind, dann werden die Wünsche gleichmäßig zwischen deren Songs verteilt.'
+      : spPlaylist.copy
+        ? 'Im Moment: neue Playlist aus „' + spPlaylist.name + '“ und den Wünschen, gut gemischt.'
+        : 'Im Moment: Die Wünsche werden gleichmäßig zwischen die Songs von „' + spPlaylist.name + '“ gemischt. Vorhandene Songs bleiben alle drin.';
+    sp$('spAdd').textContent = mix ? '🔀 Ausgewählte untermischen' : '✅ Ausgewählte in die Playlist';
+    sp$('spMixSet').disabled = spBusy || !on;
+    sp$('spNew').textContent = mix ? 'Doch eine eigene Playlist verwenden' : 'Nächstes Mal neue Playlist anlegen';
   }
 
   sp$('spConnect').addEventListener('click', spLogin);
   sp$('spSearch').addEventListener('click', spSearchAll);
   sp$('spAdd').addEventListener('click', spAddSelected);
+  sp$('spMixSet').addEventListener('click', spMixSet); sp$('spMixSel').addEventListener('change', () => { sp$('spMixLink').value = ''; });
   sp$('spLogout').addEventListener('click', () => { if(confirm('Spotify-Verbindung auf diesem Gerät trennen? Die Playlist in Spotify bleibt erhalten.')) spLogout(); });
   sp$('spNew').addEventListener('click', () => {
     if(!confirm('Beim nächsten Übertragen eine neue Playlist anlegen? Die bisherige bleibt in Spotify erhalten.')) return;
+    sp$('spName').value = 'Peti wird 60 🎂';
     spPlaylist = null; lsDel(SK.playlist); spRows.forEach(r => { if(r.status === 'in' && r.track){ r.status = 'ok'; r.checked = true; } }); spRenderRows();
   });
 
@@ -1254,8 +1374,9 @@
     const m = (s || '').match(/playlist[/:]([A-Za-z0-9]{10,})/);
     return m ? m[1] : '';
   }
-  async function spLoadMyPlaylists(){
-    hostMsg('Lade deine Playlists …');
+  async function spLoadMyPlaylists(quiet){
+    quiet = quiet === true;
+    if(!quiet) hostMsg('Lade deine Playlists …');
     try{
       const list = [];
       let path = '/me/playlists?limit=50';
@@ -1264,13 +1385,17 @@
         (d.items || []).filter(Boolean).forEach(p => list.push(p));
         path = d.next ? d.next.replace('https://api.spotify.com/v1', '') : null;
       }
-      const sel = sp$('spHostSel');
-      sel.innerHTML = '<option value="">– Playlist wählen –</option>' + list.map(p => {
+      const opts = list.map(p => {
         const n = (p.items && p.items.total) || (p.tracks && p.tracks.total);
         return `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name || p.id)}${n != null ? ' (' + n + ' Songs)' : ''}</option>`;
       }).join('');
-      hostMsg(list.length ? list.length + ' Playlists gefunden. Bitte auswählen.' : 'Keine Playlists in diesem Spotify-Konto gefunden. Du kannst auch einen Link einfügen.', list.length ? 'good' : 'err');
-    }catch(e){ if(e.message !== 'nicht verbunden') hostMsg(spErrText(e), 'err'); }
+      ['spHostSel', 'spMixSel'].forEach(id => {
+        const sel = sp$(id), old = sel.value;
+        sel.innerHTML = '<option value="">– ' + (id === 'spMixSel' ? 'Playlist vom Geburtstagskind wählen' : 'Playlist wählen') + ' –</option>' + opts;
+        sel.value = old && list.some(p => p.id === old) ? old : '';
+      });
+      if(!quiet) hostMsg(list.length ? list.length + ' Playlists gefunden. Bitte auswählen.' : 'Keine Playlists in diesem Spotify-Konto gefunden. Du kannst auch einen Link einfügen.', list.length ? 'good' : 'err');
+    }catch(e){ if(!quiet && e.message !== 'nicht verbunden') hostMsg(spErrText(e), 'err'); }
   }
   async function gzipB64(str){
     if(typeof CompressionStream === 'undefined') return { z: false, s: str };
@@ -1305,12 +1430,7 @@
       payload.count = rows.length; payload.name = meta.name || ''; payload.owner = owner; payload.ts = Date.now();
       await new Promise((res, rej) => ably.channels.get(HOST_CH).publish('liste', payload, (err) => err ? rej(err) : res()));
       try{ localStorage.setItem('adm_host_owner', owner); }catch(e){}
-      if(sp$('spHostTarget').checked){
-        spPlaylist = { id, url: (meta.external_urls && meta.external_urls.spotify) || ('https://open.spotify.com/playlist/' + id), name: meta.name || 'Playlist' };
-        lsSet(SK.playlist, JSON.stringify(spPlaylist));
-        spUi();
-      }
-      hostMsg('✓ Abgleich aktiv: „' + (meta.name || id) + '“ mit ' + rows.length + ' Songs. Gäste sehen ab jetzt, ob ihr Song schon drin ist.' + (sp$('spHostTarget').checked ? ' Wünsche werden in diese Playlist übertragen.' : ''), 'good');
+      hostMsg('✓ Abgleich aktiv: „' + (meta.name || id) + '“ mit ' + rows.length + ' Songs. Gäste sehen ab jetzt, ob ihr Song schon drin ist.', 'good');
     }catch(e){
       if(e.message !== 'nicht verbunden') hostMsg(e.status ? spErrText(e) : 'Fehler: ' + e.message, 'err');
     }finally{
@@ -1342,6 +1462,7 @@
   async function spInit(){
     await spHandleCallback();
     spUi();
+    if(spToken) spLoadMyPlaylists(true); // füllt beide Auswahllisten
   }
 
   // --- Code gate ---
