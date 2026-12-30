@@ -415,6 +415,14 @@
   .tag.unsure{ background:rgba(255,207,92,0.15); color:var(--gold); }
   .tag.none{ background:rgba(255,61,122,0.15); color:var(--neon); }
   .tag.in{ background:rgba(77,227,255,0.12); color:var(--neon2); }
+  .sp-preview{ border:1px solid rgba(30,215,96,0.45); border-radius:12px; padding:12px 14px; margin:4px 0 12px; }
+  .sp-preview h4{ margin:0 0 6px; font-size:0.98rem; }
+  .sp-preview ol{ list-style:none; margin:8px 0; padding:0; max-height:380px; overflow:auto; font-size:0.84rem; }
+  .sp-preview li{ display:flex; gap:9px; padding:5px 4px; border-bottom:1px solid var(--line); }
+  .sp-preview li .no{ color:var(--muted); width:26px; flex:none; text-align:right; }
+  .sp-preview li.w{ background:rgba(30,215,96,0.08); }
+  .sp-preview li.w .who{ color:#1ed760; }
+  .sp-preview li .who{ color:var(--muted); }
   .sp-target{ margin-bottom:14px; padding-bottom:8px; border-bottom:1px solid var(--line); }
   .sp-target h4{ margin:0; font-size:0.95rem; }
   .sp-host{ margin-top:16px; padding-top:14px; border-top:1px solid var(--line); }
@@ -506,9 +514,11 @@
       </div>
       <div class="sp-msg" id="spMsg"></div>
       <div class="sp-row" id="spActions" style="display:none;">
+        <button class="btn-small sp" id="spTop" style="display:none;">⬆️ Wünsche oben einmischen</button>
         <button class="btn-small sp" id="spAdd">✅ Ausgewählte in die Playlist</button>
         <span class="sp-state" id="spCount"></span>
       </div>
+      <div class="sp-preview" id="spPreview" style="display:none;"></div>
       <div class="sp-list" id="spList"></div>
       <div class="sp-host">
         <h4>🎵 Playlist der Gastgeberin (Abgleich beim Wünschen)</h4>
@@ -1115,6 +1125,7 @@
   }
 
   const trackKey = (tr) => spNorm(tr.name) + '|' + spNorm(tr.artists && tr.artists[0] && tr.artists[0].name);
+  const trackLabel = (tr) => [tr.name, (tr.artists || []).map(a => a.name).filter(Boolean).join(', ')].filter(Boolean).join(' – ');
   // Alle Einträge der Ziel-Playlist in ihrer Reihenfolge. Auch leere Einträge zählen mit, sonst stimmen die Positionen nicht.
   async function spPlaylistEntries(){
     const list = [];
@@ -1126,7 +1137,7 @@
       catch(e){ if(e.status === 404){ spPlaylist = null; lsDel(SK.playlist); return []; } throw e; }
       (d.items || []).forEach(en => {
         const it = en && (en.item || en.track);
-        list.push(it && it.uri ? { uri: it.uri, key: it.name ? trackKey(it) : '' } : { uri: '', key: '' });
+        list.push(it && it.uri ? { uri: it.uri, key: it.name ? trackKey(it) : '', label: trackLabel(it) } : { uri: '', key: '', label: '(nicht verfügbar)' });
       });
       path = d.next ? d.next.replace('https://api.spotify.com/v1', '') : null;
     }
@@ -1183,6 +1194,18 @@
     if(ok) await spSearchAll();
   }
 
+  // Neue Playlist im eigenen Konto mit genau dieser Reihenfolge (lokale Dateien kann Spotify nicht kopieren)
+  async function spCreateMixed(uris){
+    const all = uris.filter(u => /^spotify:(track|episode):/.test(u));
+    const pl = await spCreate((spPlaylist.name + ' + Wünsche').slice(0, 100));
+    for(let i = 0; i < all.length; i += 100){
+      spMsg('Lege die gemischte Playlist an … ' + Math.min(i + 100, all.length) + ' / ' + all.length);
+      await spApi(itemsPath(pl.id), { method: 'POST', body: JSON.stringify({ uris: all.slice(i, i + 100) }) });
+    }
+    spPlaylist = Object.assign(pl, { mix: true, copy: false });
+    lsSet(SK.playlist, JSON.stringify(spPlaylist));
+  }
+
   async function spMixIn(uris){
     spMsg('Lese die Playlist …');
     const entries = await spPlaylistEntries();
@@ -1199,13 +1222,7 @@
         while(k < add.length && pos[k] <= i) all.push(add[k++]);
         if(i < entries.length && /^spotify:(track|episode):/.test(entries[i].uri)) all.push(entries[i].uri);
       }
-      const pl = await spCreate((spPlaylist.name + ' + Wünsche').slice(0, 100));
-      for(let i = 0; i < all.length; i += 100){
-        spMsg('Lege die gemischte Playlist an … ' + Math.min(i + 100, all.length) + ' / ' + all.length);
-        await spApi(itemsPath(pl.id), { method: 'POST', body: JSON.stringify({ uris: all.slice(i, i + 100) }) });
-      }
-      spPlaylist = Object.assign(pl, { mix: true, copy: false });
-      lsSet(SK.playlist, JSON.stringify(spPlaylist));
+      await spCreateMixed(all);
       markAdded(uris);
       return add.length;
     }
@@ -1268,6 +1285,7 @@
   }
 
   function spRenderRows(){
+    hidePreview();
     const tagFor = { ok: ['ok', 'gefunden'], unsure: ['unsure', 'unsicher'], none: ['none', 'nicht gefunden'], in: ['in', 'schon drin'], dup: ['in', 'doppelt'] };
     sp$('spList').innerHTML = spRows.map((r, idx) => {
       const tr = r.track;
@@ -1285,9 +1303,132 @@
       </label>`;
     }).join('');
     sp$('spList').querySelectorAll('[data-sp]').forEach(cb => cb.addEventListener('change', () => {
-      spRows[+cb.dataset.sp].checked = cb.checked; spUi();
+      spRows[+cb.dataset.sp].checked = cb.checked; hidePreview(); spUi();
     }));
     spUi();
+  }
+
+  // ---------- Wünsche oben einmischen: immer abwechselnd Wunsch und Song der Gastgeberin ----------
+  let spPlan = null; // { wishes, hosts, entries, desired }
+  function hidePreview(){ spPlan = null; const el = sp$('spPreview'); el.style.display = 'none'; el.innerHTML = ''; }
+
+  // Zufällig mischen, aber möglichst nie zwei Wünsche derselben Person hintereinander
+  function spreadByGuest(list){
+    const groups = new Map();
+    shuffled(list).forEach(w => { const k = nameKey(w.who); if(!groups.has(k)) groups.set(k, []); groups.get(k).push(w); });
+    const out = [];
+    let last = null;
+    while(out.length < list.length){
+      const open = shuffled([...groups.entries()].filter(([, g]) => g.length));
+      const pool = open.filter(([k]) => k !== last);
+      const [k, g] = (pool.length ? pool : open).reduce((a, b) => b[1].length > a[1].length ? b : a);
+      out.push(g.pop());
+      last = k;
+    }
+    return out;
+  }
+  function arrange(plan){
+    const w = spreadByGuest(plan.wishes);
+    plan.desired = [];
+    let h = 0;
+    w.forEach(x => { plan.desired.push(x); if(h < plan.hosts.length) plan.desired.push(plan.hosts[h++]); });
+    plan.desired = plan.desired.concat(plan.hosts.slice(h));
+  }
+  // Schritte, um von der jetzigen zur neuen Reihenfolge zu kommen. Nur Einfügen und Verschieben, nie Löschen.
+  function planSteps(entries, desired){
+    const cur = entries.slice(), steps = [];
+    desired.forEach((d, i) => {
+      if(cur[i] === d) return;
+      const j = cur.indexOf(d);
+      if(j >= 0){ cur.splice(j, 1); steps.push({ range_start: j, insert_before: i }); }
+      else steps.push({ uris: [d.uri], position: i });
+      cur.splice(i, 0, d);
+    });
+    return steps;
+  }
+
+  async function spTopPreview(){
+    if(spBusy) return;
+    if(!spPlaylist || !spPlaylist.mix){ spMsg('Bitte zuerst oben die Playlist der Gastgeberin auswählen.', 'err'); return; }
+    hidePreview();
+    spBusy = true; spUi();
+    try{
+      spMsg('Lese die Playlist …');
+      const entries = await spPlaylistEntries();
+      if(!spPlaylist) throw new Error('Die Playlist gibt es nicht mehr. Bitte neu auswählen.');
+      const taken = new Set(), wishes = [];
+      spRows.forEach(r => {
+        if(!r.track || !(r.checked || r.status === 'in')) return;
+        let e = entries.find(x => !taken.has(x) && x.uri && x.uri === r.track.uri);
+        if(!e && r.status === 'in') e = entries.find(x => !taken.has(x) && x.key && x.key === trackKey(r.track));
+        if(!e && !r.checked) return; // war mal drin, wurde inzwischen in Spotify gelöscht
+        if(!e) e = { uri: r.track.uri, key: trackKey(r.track), label: trackLabel(r.track), isNew: true };
+        e.who = r.wishers.join(', ') || 'Unbekannt';
+        taken.add(e); wishes.push(e);
+      });
+      if(!wishes.length){ spMsg('Keine Wünsche ausgewählt.', 'err'); return; }
+      spPlan = { wishes, entries, hosts: entries.filter(x => !taken.has(x)) };
+      arrange(spPlan);
+      showPreview();
+      spMsg('Vorschau fertig. Geändert wird erst, wenn du bestätigst.', 'good');
+    }catch(e){
+      if(e.message !== 'nicht verbunden') spMsg(spErrText(e), 'err');
+    }finally{
+      spBusy = false; spUi();
+    }
+  }
+
+  function showPreview(){
+    const p = spPlan, neu = p.wishes.filter(w => w.isNew).length, alt = p.wishes.length - neu;
+    const top = Math.min(p.desired.length, p.wishes.length * 2), rest = p.desired.length - top;
+    const el = sp$('spPreview');
+    el.innerHTML = `<h4>Neue Reihenfolge von „${escapeHtml(spPlaylist.name)}“</h4>
+      <p class="sp-info">Oben ${top} Plätze abwechselnd: ${p.wishes.length} ${p.wishes.length === 1 ? 'Wunsch' : 'Wünsche'} (${neu} neu, ${alt} schon in der Playlist und nach oben gezogen) und Songs der Gastgeberin. Gelöscht wird nichts.${spPlaylist.copy ? ' Die Playlist gehört einem anderen Konto, deshalb entsteht in deinem Konto eine neue.' : ''}</p>
+      <ol>${p.desired.slice(0, top).map((x, i) => `<li class="${x.who ? 'w' : ''}"><span class="no">${i + 1}</span><span>${escapeHtml(x.label)}<br><span class="who">${x.who ? '🎂 Wunsch von ' + escapeHtml(x.who) : '🎵 Gastgeberin'}</span></span></li>`).join('')}</ol>
+      ${rest ? `<p class="sp-info">Darunter: ${rest} weitere ${rest === 1 ? 'Song' : 'Songs'} der Gastgeberin in der bisherigen Reihenfolge.</p>` : ''}
+      <div class="sp-row"><button class="btn-small sp" data-p="ok">✅ So übernehmen</button><button class="btn-small secondary" data-p="mix">🎲 Neu mischen</button><button class="btn-small secondary" data-p="no">Abbrechen</button></div>`;
+    el.style.display = 'block';
+    el.querySelector('[data-p="ok"]').onclick = spTopApply;
+    el.querySelector('[data-p="mix"]').onclick = () => { if(!spBusy && spPlan){ arrange(spPlan); showPreview(); } };
+    el.querySelector('[data-p="no"]').onclick = () => { if(!spBusy){ hidePreview(); spMsg('Abgebrochen, nichts geändert.', ''); } };
+  }
+
+  async function spTopApply(){
+    if(spBusy || !spPlan) return;
+    const plan = spPlan;
+    spBusy = true; spUi();
+    sp$('spPreview').querySelectorAll('button').forEach(b => { b.disabled = true; });
+    let started = false;
+    try{
+      spMsg('Prüfe, ob die Playlist noch gleich ist …');
+      const now = await spPlaylistEntries();
+      if(!spPlaylist) throw new Error('Die Playlist gibt es nicht mehr. Bitte neu auswählen.');
+      if(now.length !== plan.entries.length || now.some((x, i) => x.uri !== plan.entries[i].uri)){
+        hidePreview();
+        spMsg('Die Playlist wurde inzwischen geändert. Es wurde nichts verschoben, bitte nochmal „Wünsche oben einmischen“ klicken.', 'err');
+        return;
+      }
+      if(spPlaylist.copy){
+        started = true;
+        await spCreateMixed(plan.desired.map(x => x.uri));
+      }else{
+        const steps = planSteps(plan.entries, plan.desired);
+        for(let i = 0; i < steps.length; i++){
+          spMsg('Mische ein … ' + (i + 1) + ' / ' + steps.length + ' (Seite bitte offen lassen)');
+          await spApi(itemsPath(spPlaylist.id), { method: steps[i].uris ? 'POST' : 'PUT', body: JSON.stringify(steps[i]) });
+          started = true;
+          if(steps[i].uris) markAdded(steps[i].uris);
+        }
+      }
+      markAdded(plan.wishes.map(w => w.uri));
+      spRenderRows();
+      spMsg('⬆️ ' + plan.wishes.length + (plan.wishes.length === 1 ? ' Wunsch' : ' Wünsche') + ' oben in „' + spPlaylist.name + '“ eingemischt ✓', 'good');
+    }catch(e){
+      spRenderRows();
+      if(e.message !== 'nicht verbunden') spMsg(spErrText(e) + (started ? ' Ein Teil ist schon eingemischt, es fehlt aber nichts in der Playlist. Klicke nochmal auf „Wünsche oben einmischen“, um fertig zu machen.' : ' Es wurde nichts geändert.'), 'err');
+    }finally{
+      spBusy = false; spUi();
+    }
   }
 
   async function spAddSelected(){
@@ -1347,11 +1488,15 @@
     if(spPlaylist) sp$('spName').value = spPlaylist.name;
     const mix = !!(spPlaylist && spPlaylist.mix);
     sp$('spTargetInfo').textContent = !mix
-      ? 'Im Moment: in eine eigene Playlist „' + (spPlaylist ? spPlaylist.name : sp$('spName').value) + '“. Wähle hier die Playlist vom Geburtstagskind, dann werden die Wünsche gleichmäßig zwischen deren Songs verteilt.'
+      ? 'Im Moment: in eine eigene Playlist „' + (spPlaylist ? spPlaylist.name : sp$('spName').value) + '“. Wähle hier die Playlist vom Geburtstagskind, dann werden die Wünsche zwischen deren Songs gemischt.'
       : spPlaylist.copy
         ? 'Im Moment: neue Playlist aus „' + spPlaylist.name + '“ und den Wünschen, gut gemischt.'
-        : 'Im Moment: Die Wünsche werden gleichmäßig zwischen die Songs von „' + spPlaylist.name + '“ gemischt. Vorhandene Songs bleiben alle drin.';
-    sp$('spAdd').textContent = mix ? '🔀 Ausgewählte untermischen' : '✅ Ausgewählte in die Playlist';
+        : 'Im Moment: „' + spPlaylist.name + '“. Nach der Suche kannst du die Wünsche oben einmischen (abwechselnd mit den Songs der Gastgeberin) oder in der ganzen Playlist verteilen. Vorhandene Songs bleiben alle drin.';
+    sp$('spAdd').textContent = mix ? '🔀 In der ganzen Playlist verteilen' : '✅ Ausgewählte in die Playlist';
+    sp$('spAdd').classList.toggle('sp', !mix);
+    sp$('spAdd').classList.toggle('secondary', mix);
+    sp$('spTop').style.display = mix ? '' : 'none';
+    sp$('spTop').disabled = spBusy || !spRows.some(r => r.track && (r.checked || r.status === 'in'));
     sp$('spMixSet').disabled = spBusy || !on;
     sp$('spNew').textContent = mix ? 'Doch eine eigene Playlist verwenden' : 'Nächstes Mal neue Playlist anlegen';
   }
@@ -1359,6 +1504,7 @@
   sp$('spConnect').addEventListener('click', spLogin);
   sp$('spSearch').addEventListener('click', spSearchAll);
   sp$('spAdd').addEventListener('click', spAddSelected);
+  sp$('spTop').addEventListener('click', spTopPreview);
   sp$('spMixSet').addEventListener('click', spMixSet); sp$('spMixSel').addEventListener('change', () => { sp$('spMixLink').value = ''; });
   sp$('spLogout').addEventListener('click', () => { if(confirm('Spotify-Verbindung auf diesem Gerät trennen? Die Playlist in Spotify bleibt erhalten.')) spLogout(); });
   sp$('spNew').addEventListener('click', () => {
