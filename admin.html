@@ -554,6 +554,27 @@
         </div>
         <div class="sp-msg" id="spDelMsg"></div>
       </details>
+      <details class="sp-del" id="spRel">
+        <summary>🌙 Entspannte Lieder in eigene Playlist</summary>
+        <p class="sp-info">Nimmt ruhige Lieder aus einer Playlist heraus und sammelt sie in <b id="spRelName">„Peti60 – Entspannt“</b>. Wahrscheinlich ruhige Lieder sind schon angehakt. Das ist nur eine Schätzung, bitte prüfen. Gästewünsche werden nur kopiert und bleiben auch in der alten Playlist.</p>
+        <div class="sp-row">
+          <select id="spRelSel" aria-label="Playlist, aus der die entspannten Lieder kommen"><option value="">– Playlist wählen –</option></select>
+          <button class="btn-small secondary" id="spRelLoad">Lieder laden</button>
+        </div>
+        <div id="spRelMain" style="display:none;">
+          <div class="sp-row"><input type="text" id="spRelFilter" placeholder="Song, Künstler oder Gast suchen …" autocomplete="off" aria-label="Lieder in der Playlist suchen"></div>
+          <div class="sp-list" id="spRelList"></div>
+          <p class="sp-info" id="spRelCount" style="margin-top:8px;"></p>
+        </div>
+        <div class="sp-row" style="margin-top:10px;">
+          <button class="btn-small sp" id="spRelGo" style="display:none;">🌙 Herausnehmen</button>
+          <button class="btn-small secondary" id="spRelSuggest" style="display:none;">Nur Vorschläge anhaken</button>
+          <button class="btn-small secondary" id="spRelNone" style="display:none;">Auswahl aufheben</button>
+          <button class="btn-small secondary" id="spRelUndo" style="display:none;">↩️ Rückgängig</button>
+          <a class="btn-small secondary" id="spRelOpen" href="#" target="_blank" rel="noopener" style="display:none;text-decoration:none;">▶ In Spotify öffnen</a>
+        </div>
+        <div class="sp-msg" id="spRelMsg"></div>
+      </details>
       <div class="sp-host">
         <h4>🎵 Playlist der Gastgeberin (Abgleich beim Wünschen)</h4>
         <p class="sp-info">Gäste sehen beim Eintragen sofort, ob ihr Song schon in dieser Playlist ist, und können bei ähnlichen Treffern ihren Song antippen. An die Gäste gehen nur Titel und Künstler.</p>
@@ -1064,7 +1085,7 @@
   }
 
   function spLogout(message){
-    spToken = null; lsDel(SK.token); spRows = []; delData = null; delSel.clear(); delUndo.length = 0; delRender();
+    spToken = null; lsDel(SK.token); spRows = []; delData = null; delSel.clear(); delUndo.length = 0; delRender(); relReset();
     spUi(); spMsg(message || '', message ? 'err' : '');
   }
 
@@ -1199,8 +1220,8 @@
   function markAdded(uris){
     spRows.forEach(r => { if(r.checked && r.track && uris.includes(r.track.uri)){ r.status = 'in'; r.checked = false; } });
   }
-  async function spCreate(name){
-    const pl = await spApi('/me/playlists', { method: 'POST', body: JSON.stringify({ name, public: false, description: 'Songwünsche der Gäste' }) });
+  async function spCreate(name, description){
+    const pl = await spApi('/me/playlists', { method: 'POST', body: JSON.stringify({ name, public: false, description: description || 'Songwünsche der Gäste' }) });
     return { id: pl.id, url: (pl.external_urls && pl.external_urls.spotify) || ('https://open.spotify.com/playlist/' + pl.id), name: pl.name || name };
   }
 
@@ -1611,6 +1632,247 @@
     spBusy = false; spUi(); delRender();
   }
 
+  // ---------- Entspannte Lieder in eine eigene Playlist ----------
+  // Spotify gibt Tempo und Stimmung nicht mehr heraus. Deshalb nur ein Vorschlag nach Titel, bekannten ruhigen Songs und Künstlern.
+  const REL_NAME = 'Peti60 – Entspannt', K_REL = 'adm_sp_relaxed';
+  const CALM_WORDS = /\b(ballade?|acoustic|akustik|unplugged|piano|klavier|lullaby|wiegenlied|slow version|slowed|stripped|chill(ed|out)?|lounge|orchestral|nocturne|adagio)\b/i;
+  const LOUD_WORDS = /\b(remix|club|party|dance|disco|techno|hands up|sped up|hardstyle|rave|extended mix)\b/i;
+  const CALM_ARTISTS = 'Norah Jones;Sade;Enya;Katie Melua;Reinhard Mey;Ludovico Einaudi;Leonard Cohen;Simon & Garfunkel;Jack Johnson;Eva Cassidy;Diana Krall;Carpenters;Nick Drake;Tracy Chapman;Yiruma;Hans Zimmer;Passenger;Birdy;Agnes Obel;Christina Perri;Louis Armstrong;Nat King Cole;Kenny G;Angelo Kelly;Klaus Hoffmann;Ludwig Hirsch'.split(';').map(spNorm);
+  const CALM_SONGS = ('Angels|Robbie Williams;Feel|Robbie Williams;Hello|Adele;Someone Like You|Adele;Make You Feel My Love|Adele;Easy On Me|Adele;Hello|Lionel Richie;Easy|Commodores;Three Times a Lady|Commodores;Say You, Say Me|Lionel Richie;Endless Love|Diana Ross;' +
+    'Perfect|Ed Sheeran;Thinking Out Loud|Ed Sheeran;Photograph|Ed Sheeran;All of Me|John Legend;You Are the Reason|Calum Scott;Dancing On My Own|Calum Scott;Someone You Loved|Lewis Capaldi;Before You Go|Lewis Capaldi;Say Something|A Great Big World;Let Her Go|Passenger;' +
+    'My Heart Will Go On|Céline Dion;Because You Loved Me|Céline Dion;The Power of Love|Céline Dion;The Power of Love|Jennifer Rush;The Power of Love|Frankie Goes to Hollywood;All By Myself|Céline Dion;All By Myself|Eric Carmen;I Will Always Love You|Whitney Houston;I Will Always Love You|Dolly Parton;Greatest Love of All|Whitney Houston;One Moment in Time|Whitney Houston;Hero|Mariah Carey;Without You|Mariah Carey;Without You|Harry Nilsson;' +
+    'Tears in Heaven|Eric Clapton;Wonderful Tonight|Eric Clapton;Imagine|John Lennon;Woman|John Lennon;Yesterday|The Beatles;Let It Be|The Beatles;Hey Jude|The Beatles;Something|The Beatles;Your Song|Elton John;Candle in the Wind|Elton John;Sacrifice|Elton John;Can You Feel the Love Tonight|Elton John;Sorry Seems to Be the Hardest Word|Elton John;' +
+    'Against All Odds|Phil Collins;In the Air Tonight|Phil Collins;Another Day in Paradise|Phil Collins;Groovy Kind of Love|Phil Collins;You\'ll Be in My Heart|Phil Collins;True Colors|Cyndi Lauper;Time After Time|Cyndi Lauper;Eternal Flame|The Bangles;Careless Whisper|George Michael;Jesus to a Child|George Michael;Last Christmas|Wham!;Purple Rain|Prince;Nothing Compares 2 U|Sinéad O\'Connor;' +
+    'Nights in White Satin|The Moody Blues;A Whiter Shade of Pale|Procol Harum;Stairway to Heaven|Led Zeppelin;Nothing Else Matters|Metallica;Wind of Change|Scorpions;Still Loving You|Scorpions;Send Me an Angel|Scorpions;Hotel California|Eagles;Wish You Were Here|Pink Floyd;Dust in the Wind|Kansas;More Than Words|Extreme;Wicked Game|Chris Isaak;Lady in Black|Uriah Heep;Knockin\' on Heaven\'s Door|Bob Dylan;' +
+    'Everybody Hurts|R.E.M.;Hallelujah|Jeff Buckley;Hallelujah|Leonard Cohen;Hallelujah|Alexandra Burke;Fix You|Coldplay;The Scientist|Coldplay;Sound of Silence|Disturbed;Mad World|Gary Jules;Creep|Radiohead;Iris|Goo Goo Dolls;Chasing Cars|Snow Patrol;Bed of Roses|Bon Jovi;Always|Bon Jovi;November Rain|Guns N\' Roses;I Don\'t Want to Miss a Thing|Aerosmith;I Do It for You|Bryan Adams;Heaven|Bryan Adams;Please Forgive Me|Bryan Adams;' +
+    'Total Eclipse of the Heart|Bonnie Tyler;I Want to Know What Love Is|Foreigner;Carrie|Europe;Lady|Kenny Rogers;Love Me Tender|Elvis Presley;Can\'t Help Falling in Love|Elvis Presley;Are You Lonesome Tonight|Elvis Presley;In the Ghetto|Elvis Presley;Unchained Melody|The Righteous Brothers;When a Man Loves a Woman|Percy Sledge;When a Man Loves a Woman|Michael Bolton;What a Wonderful World|Louis Armstrong;Moon River|Audrey Hepburn;My Way|Frank Sinatra;Fly Me to the Moon|Frank Sinatra;Bridge Over Troubled Water|Simon & Garfunkel;' +
+    'I Have a Dream|ABBA;The Winner Takes It All|ABBA;Fernando|ABBA;Chiquitita|ABBA;Thank You for the Music|ABBA;Slipping Through My Fingers|ABBA;How Deep Is Your Love|Bee Gees;Words|Bee Gees;Massachusetts|Bee Gees;To Love Somebody|Bee Gees;If You Leave Me Now|Chicago;Hard to Say I\'m Sorry|Chicago;I\'m Not in Love|10cc;Sailing|Rod Stewart;I Don\'t Want to Talk About It|Rod Stewart;You\'re Beautiful|James Blunt;Goodbye My Lover|James Blunt;' +
+    'Un-Break My Heart|Toni Braxton;End of the Road|Boyz II Men;Killing Me Softly With His Song|Roberta Flack;I Swear|All-4-One;Back for Good|Take That;How Long Will I Love You|Ellie Goulding;Stay|Rihanna;When I Was Your Man|Bruno Mars;Shallow|Lady Gaga;Halo|Beyoncé;Too Good at Goodbyes|Sam Smith;Stay With Me|Sam Smith;Read All About It|Emeli Sandé;The Rose|Bette Midler;Over the Rainbow|Israel Kamakawiwo\'ole;Somewhere Over the Rainbow|Israel Kamakawiwo\'ole;' +
+    'Über den Wolken|Reinhard Mey;Gute Nacht Freunde|Reinhard Mey;Halt mich|Herbert Grönemeyer;Der Weg|Herbert Grönemeyer;Flugzeuge im Bauch|Herbert Grönemeyer;Land unter|Herbert Grönemeyer;Mensch|Herbert Grönemeyer;Freiheit|Marius Müller-Westernhagen;Weil ich dich liebe|Marius Müller-Westernhagen;Lass uns leben|Marius Müller-Westernhagen;Ohne dich|Münchener Freiheit;Ohne dich|Rammstein;Horizont|Udo Lindenberg;Cello|Udo Lindenberg;Durch die schweren Zeiten|Udo Lindenberg;' +
+    'Das Beste|Silbermond;Symphonie|Silbermond;Irgendwas bleibt|Silbermond;Vom selben Stern|Ich + Ich;So soll es bleiben|Ich + Ich;Stark|Ich + Ich;Dieser Weg|Xavier Naidoo;Ich kenne nichts|RZA;Applaus, Applaus|Sportfreunde Stiller;Geile Zeit|Juli;Still|Jupiter Jones;Ein Kompliment|Sportfreunde Stiller;Für immer ab jetzt|Johannes Oerding;Lieblingsmensch|Namika;Wenn das Liebe ist|Glashaus;Haltet die Welt an|Glashaus;Amoi seg\' ma uns wieder|Andreas Gabalier;' +
+    'Gute Nacht|Element of Crime;Für mich soll\'s rote Rosen regnen|Hildegard Knef;Merci, Chérie|Udo Jürgens;Ein bisschen Frieden|Nicole;Weus\'d a Herz hast wie a Bergwerk|Rainhard Fendrich;I Am from Austria|Rainhard Fendrich;Du entschuldige i kenn di|Peter Cornelius;Großvater|STS;Nur zu Besuch|Die Toten Hosen;Je t\'aime moi non plus|Serge Gainsbourg;Ti amo|Umberto Tozzi;Con te partirò|Andrea Bocelli;Time to Say Goodbye|Sarah Brightman;Ne me quitte pas|Jacques Brel;Albatross|Fleetwood Mac;Songbird|Fleetwood Mac;Landslide|Fleetwood Mac')
+    .split(';').map(x => x.split('|').map(spNorm));
+  let relData = null;            // { id, name, foreign, rows:[{uri, key, label, why, n}] }
+  const relSel = new Set();
+  const relUndo = [];            // [{ id, name, items, targetId, added }]
+  let relTarget = null;
+  try{ relTarget = JSON.parse(lsGet(K_REL) || 'null'); }catch(e){ relTarget = null; }
+  function relMsg(text, cls){ const el = sp$('spRelMsg'); el.textContent = text || ''; el.className = 'sp-msg' + (cls ? ' ' + cls : ''); }
+  function relReset(){ relData = null; relSel.clear(); relUndo.length = 0; relMsg(''); relRender(); }
+  const plural = (n, one, many) => n + ' ' + (n === 1 ? one : many);
+
+  function calmReason(x){
+    if(!x.key || LOUD_WORDS.test(x.label)) return '';
+    const [title, artist] = x.key.split('|');
+    if(CALM_SONGS.some(c => c[0] === title && spSim(c[1], artist) >= 0.7)) return 'bekannter ruhiger Song';
+    if(CALM_WORDS.test(x.label)) return 'ruhige Fassung laut Titel';
+    if(artist && CALM_ARTISTS.includes(artist)) return 'meist ruhiger Künstler';
+    return '';
+  }
+  // Bewusst großzügig: im Zweifel gilt ein Lied als Gästewunsch und bleibt in der alten Playlist
+  function relWisher(x){
+    const [title, artist] = (x.key || '|').split('|');
+    const names = new Set();
+    tracks.forEach(t => {
+      const wt = spNorm(t.title), wa = spNorm(t.artist);
+      if(!wt && !wa) return;
+      if((!wt || spSim(wt, title) >= 0.8) && (!wa || spSim(wa, artist) >= 0.7 || spNorm(x.label).includes(wa))) names.add((t.guestName || 'Unbekannt').trim());
+    });
+    spRows.forEach(r => { if(r.track && r.track.uri === x.uri && (r.status === 'in' || r.status === 'ok')) r.wishers.forEach(w => names.add(w)); });
+    return [...names].join(', ');
+  }
+  function relRender(){
+    sp$('spRelMain').style.display = relData ? 'block' : 'none';
+    if(relData){
+      const q = sp$('spRelFilter').value.trim().toLowerCase(), MAX = 300;
+      const rows = relData.rows.map(x => ({ x, who: relWisher(x) })).filter(r => !q || (r.x.label + ' ' + r.who).toLowerCase().includes(q));
+      sp$('spRelList').innerHTML = rows.slice(0, MAX).map(({ x, who }) => `<label class="sp-item">
+        <input type="checkbox" data-uri="${escapeHtml(x.uri)}" ${relSel.has(x.uri) ? 'checked' : ''} ${isRemovable(x.uri) ? '' : 'disabled'}>
+        <span class="txt"><span class="found">${escapeHtml(x.label)}</span>${who ? `<br><span class="wish">🎂 Wunsch von ${escapeHtml(who)}, wird nur kopiert</span>` : ''}${isRemovable(x.uri) ? '' : '<br><span class="wish">Lokale Datei, geht nur in der Spotify-App</span>'}${x.why ? `<br><span class="wish">🌙 ${x.why}</span>` : ''}</span>
+        ${x.why ? '<span class="tag ok">Vorschlag</span>' : ''}
+      </label>`).join('') + (rows.length > MAX ? `<p class="sp-info">… und ${rows.length - MAX} weitere. Bitte oben suchen.</p>` : '') || '<p class="sp-info">Keine Lieder gefunden.</p>';
+      sp$('spRelList').querySelectorAll('[data-uri]').forEach(cb => cb.addEventListener('change', () => {
+        if(cb.checked) relSel.add(cb.dataset.uri); else relSel.delete(cb.dataset.uri);
+        relUi();
+      }));
+    }
+    relUi();
+  }
+  function relUi(){
+    const n = relSel.size, last = relUndo[relUndo.length - 1];
+    if(relData){
+      const wish = relData.rows.filter(x => relSel.has(x.uri) && relWisher(x)).length;
+      sp$('spRelCount').textContent = !n ? 'Nichts angehakt.' : relData.foreign ? plural(n, 'Lied wird', 'Lieder werden') + ' nur kopiert.'
+        : plural(n - wish, 'Lied wird', 'Lieder werden') + ' verschoben' + (wish ? ', ' + plural(wish, 'Gästewunsch', 'Gästewünsche') + ' nur kopiert.' : '.');
+    }
+    sp$('spRelGo').style.display = relData && n ? '' : 'none';
+    sp$('spRelGo').textContent = '🌙 ' + plural(n, 'Lied', 'Lieder') + (relData && relData.foreign ? ' kopieren' : ' herausnehmen');
+    sp$('spRelNone').style.display = relData && n ? '' : 'none';
+    sp$('spRelSuggest').style.display = relData && relData.rows.some(x => x.why) ? '' : 'none';
+    sp$('spRelUndo').style.display = last ? '' : 'none';
+    sp$('spRelOpen').style.display = relTarget ? '' : 'none';
+    if(relTarget){ sp$('spRelOpen').href = relTarget.url; sp$('spRelOpen').textContent = '▶ „' + relTarget.name + '“ öffnen'; }
+    sp$('spRelName').textContent = '„' + (relTarget ? relTarget.name : REL_NAME) + '“';
+    ['spRelLoad', 'spRelGo', 'spRelNone', 'spRelSuggest', 'spRelUndo', 'spRelSel'].forEach(id => { sp$(id).disabled = spBusy; });
+    sp$('spRelList').querySelectorAll('input').forEach(i => { i.disabled = spBusy || !isRemovable(i.dataset.uri); });
+  }
+  function relRows(entries){
+    const seen = new Set();
+    const rows = entries.filter(x => x.uri && !seen.has(x.uri) && seen.add(x.uri)).map(x => ({ uri: x.uri, key: x.key, label: x.label, why: isRemovable(x.uri) ? calmReason(x) : '' }));
+    return rows.filter(x => x.why).concat(rows.filter(x => !x.why)); // Vorschläge zuerst
+  }
+  function relSuggest(){ relSel.clear(); relData.rows.forEach(x => { if(x.why) relSel.add(x.uri); }); relRender(); }
+  async function relLoad(){
+    const sel = sp$('spRelSel'), id = sel.value;
+    if(spBusy) return;
+    if(!id){ relMsg('Bitte zuerst eine Playlist wählen.', 'err'); return; }
+    if(relTarget && relTarget.id === id){ relData = null; relSel.clear(); relRender(); relMsg('Das ist schon die entspannte Playlist. Bitte eine andere wählen.', 'err'); return; }
+    spBusy = true; relData = null; relSel.clear(); relRender(); spUi();
+    try{
+      relMsg('Lese die Playlist …');
+      const name = sel.options[sel.selectedIndex].dataset.name || 'Playlist';
+      const meta = await spApi('/playlists/' + encodeURIComponent(id)), me = await spApi('/me');
+      const rows = relRows(await readEntries(id));
+      relData = { id, name, rows, foreign: !!(meta.owner && meta.owner.id !== me.id && !meta.collaborative) };
+      sp$('spRelFilter').value = '';
+      relSuggest();
+      relMsg(plural(relSel.size, 'Vorschlag', 'Vorschläge') + ' bei ' + plural(rows.length, 'Lied', 'Liedern') + '. Bitte Häkchen prüfen.' + (relData.foreign ? ' Die Playlist gehört einem anderen Spotify-Konto, deshalb kann hier nur kopiert und nichts gelöscht werden.' : ''), 'good');
+    }catch(e){
+      if(e.message !== 'nicht verbunden') relMsg(e.status === 404 ? 'Diese Playlist gibt es nicht mehr.' : spErrText(e), 'err');
+    }finally{
+      spBusy = false; spUi(); relRender();
+    }
+  }
+  // Immer dieselbe Playlist: gemerkte, sonst eigene mit gleichem Namen, sonst neu anlegen.
+  // In Spotify gelöschte Playlists antworten weiter, deshalb in der eigenen Liste nachsehen.
+  async function relGetTarget(){
+    const me = await spApi('/me'), mine = [];
+    let path = '/me/playlists?limit=50';
+    while(path){
+      const d = await spApi(path);
+      (d.items || []).forEach(p => { if(p && p.owner && p.owner.id === me.id) mine.push(p); });
+      path = d.next ? d.next.replace('https://api.spotify.com/v1', '') : null;
+    }
+    const hit = (relTarget && mine.find(p => p.id === relTarget.id)) || mine.find(p => p.name === REL_NAME);
+    if(hit) relTarget = { id: hit.id, name: hit.name || REL_NAME, url: (hit.external_urls && hit.external_urls.spotify) || ('https://open.spotify.com/playlist/' + hit.id) };
+    else if(!relTarget || !relTarget.made || Date.now() - relTarget.made > 600000) // gerade erst angelegt: Liste kann nachhinken
+      relTarget = Object.assign(await spCreate(REL_NAME, 'Entspannte Lieder'), { made: Date.now() });
+    lsSet(K_REL, JSON.stringify(relTarget));
+    return relTarget;
+  }
+  async function relGo(){
+    if(spBusy || !relData || !relSel.size) return;
+    const { id, name, foreign } = relData;
+    const picked = relData.rows.filter(x => relSel.has(x.uri));
+    const stay = new Set(picked.filter(x => foreign || relWisher(x)).map(x => x.uri));
+    const move = picked.filter(x => !stay.has(x.uri));
+    const lines = (l) => l.slice(0, 10).map(x => '• ' + x.label).join('\n') + (l.length > 10 ? '\n… und ' + (l.length - 10) + ' weitere' : '');
+    const copy = picked.filter(x => stay.has(x.uri));
+    if(!confirm('Ziel: „' + (relTarget ? relTarget.name : REL_NAME) + '“'
+      + (move.length ? '\n\nVERSCHIEBEN, wird aus „' + name + '“ gelöscht (' + move.length + '):\n' + lines(move) : '')
+      + (copy.length ? '\n\nNUR KOPIEREN, ' + (foreign ? 'fremde Playlist' : 'Gästewunsch') + ' (' + copy.length + '):\n' + lines(copy) : '')
+      + (!tracks.length && move.length ? '\n\nAchtung: Es sind keine Gästewünsche geladen. Wünsche können deshalb nicht erkannt werden.' : '')
+      + '\n\nWeiter?')) return;
+    spBusy = true; spUi();
+    const undo = { id, name, items: [], targetId: '', added: [] };
+    let step = 'Es wurde nichts gelöscht.';
+    try{
+      relMsg('Bereite die entspannte Playlist vor …');
+      const target = await relGetTarget();
+      if(target.id === id) throw new Error('Quelle und Ziel sind dieselbe Playlist.');
+      undo.targetId = target.id;
+      let there = await readEntries(target.id);
+      const inTarget = (x) => there.some(y => y.uri === x.uri || (x.key && y.key === x.key));
+      const add = picked.filter(x => !inTarget(x)).map(x => x.uri);
+      for(let i = 0; i < add.length; i += 100){
+        relMsg('Kopiere Lieder … ' + Math.min(i + 100, add.length) + ' / ' + add.length);
+        const part = add.slice(i, i + 100);
+        await spApi(itemsPath(target.id), { method: 'POST', body: JSON.stringify({ uris: part }) });
+        undo.added.push(...part);
+      }
+      // Erst löschen, wenn die Lieder nachweislich in der neuen Playlist sind
+      relMsg('Prüfe, ob alles angekommen ist …');
+      for(let t = 0; t < 4; t++){
+        if(t) await spWait(800);
+        there = await readEntries(target.id);
+        if(picked.every(inTarget)) break;
+      }
+      const safe = new Set(move.filter(inTarget).map(x => x.uri));
+      const missing = picked.filter(x => !inTarget(x)).length;
+      let still = 0;
+      if(safe.size){
+        const before = await readEntries(id);
+        const list = [...safe];
+        let error = null;
+        relMsg('Lösche aus „' + name + '“ …');
+        step = 'Ob schon etwas gelöscht wurde, ist unklar. Bitte „Lieder laden“ klicken.';
+        try{
+          for(let i = 0; i < list.length; i += 100)
+            await spApi(itemsPath(id), { method: 'DELETE', body: JSON.stringify({ items: list.slice(i, i + 100).map(uri => ({ uri })) }) });
+        }catch(e){ error = e; }
+        let left;
+        try{ left = new Set((await readEntries(id)).map(x => x.uri)); }
+        catch(e){ // Nachsehen ging nicht: beim Rückgängigmachen wird geprüft, was wirklich fehlt
+          before.forEach((x, index) => { if(safe.has(x.uri)) undo.items.push({ uri: x.uri, index }); });
+          throw e;
+        }
+        before.forEach((x, index) => { if(safe.has(x.uri) && !left.has(x.uri)) undo.items.push({ uri: x.uri, index }); });
+        still = list.filter(u => left.has(u)).length;
+        step = plural(list.length - still, 'Lied wurde', 'Lieder wurden') + ' schon verschoben, ' + still + ' noch nicht. Einfach nochmal klicken.';
+        const gone = new Set(list.filter(u => !left.has(u)));
+        relData.rows = relData.rows.filter(x => !gone.has(x.uri));
+        gone.forEach(u => relSel.delete(u));
+        if(delData && delData.id === id){ delData.entries = delData.entries.filter(x => !gone.has(x.uri)); gone.forEach(u => delSel.delete(u)); }
+        delSyncRows(id, gone, 'ok');
+        if(error) throw error;
+      }
+      if(!still && !missing) relSel.clear();
+      const moved = safe.size - still;
+      relMsg((still || missing ? '' : '✓ ') + plural(moved, 'Lied', 'Lieder') + ' verschoben, ' + copy.length + ' nur kopiert. Ziel: „' + target.name + '“.'
+        + (picked.length > add.length ? ' ' + (picked.length - add.length) + ' davon ' + (picked.length - add.length === 1 ? 'war' : 'waren') + ' dort schon drin.' : '')
+        + (still || missing ? ' ' + Math.max(still, missing) + ' noch offen, bitte nochmal klicken.' : ''), still || missing ? 'err' : 'good');
+    }catch(e){
+      if(e.message !== 'nicht verbunden') relMsg((e.status === 403 ? 'Spotify erlaubt das bei dieser Playlist nicht (403).' : spErrText(e)) + ' ' + step, 'err');
+    }
+    if(spToken && (undo.items.length || undo.added.length)) relUndo.push(undo);
+    if(spToken) await spLoadMyPlaylists(true);
+    spBusy = false; spUi(); relRender(); delRender();
+  }
+  async function relUndoLast(){
+    const u = relUndo[relUndo.length - 1];
+    if(spBusy || !u) return;
+    spBusy = true; spUi();
+    const back = new Set();
+    try{
+      const now = await readEntries(u.id), have = new Set(now.map(x => x.uri)), all = u.items.length;
+      let len = now.length;
+      while(u.items.length){
+        const x = u.items[0];
+        relMsg('Hole zurück … ' + (all - u.items.length + 1) + ' / ' + all);
+        if(!have.has(x.uri)){
+          await spApi(itemsPath(u.id), { method: 'POST', body: JSON.stringify({ uris: [x.uri], position: Math.min(x.index, len) }) });
+          back.add(x.uri); len++;
+        }
+        u.items.shift();
+      }
+      while(u.added.length){
+        await spApi(itemsPath(u.targetId), { method: 'DELETE', body: JSON.stringify({ items: u.added.slice(0, 100).map(uri => ({ uri })) }) });
+        u.added.splice(0, 100);
+      }
+      relUndo.pop();
+      relMsg('↩️ Rückgängig gemacht. „' + u.name + '“ ist wieder wie vorher.', 'good');
+    }catch(e){
+      if(e.message !== 'nicht verbunden') relMsg(spErrText(e) + ' Nochmal „Rückgängig“ klicken macht den Rest.', 'err');
+    }
+    delSyncRows(u.id, back, 'in');
+    try{
+      const entries = await readEntries(u.id);
+      if(relData && relData.id === u.id) relData.rows = relRows(entries);
+      if(delData && delData.id === u.id) delData.entries = entries;
+    }catch(e){}
+    spBusy = false; spUi(); relRender(); delRender();
+  }
+
   async function spAddSelected(){
     if(spBusy) return;
     const uris = [...new Set(spRows.filter(r => r.checked && r.track).map(r => r.track.uri))];
@@ -1678,7 +1940,7 @@
     sp$('spTop').style.display = mix ? '' : 'none';
     sp$('spTop').disabled = spBusy || !spRows.some(r => r.track && (r.checked || r.status === 'in'));
     sp$('spMixSet').disabled = spBusy || !on;
-    delUi();
+    delUi(); relUi();
     sp$('spNew').textContent = mix ? 'Doch eine eigene Playlist verwenden' : 'Nächstes Mal neue Playlist anlegen';
   }
 
@@ -1697,6 +1959,13 @@
     // Ziel-Playlist vorauswählen
     if(sp$('spDel').open && !sel.value && spPlaylist && !spPlaylist.copy && [...sel.options].some(o => o.value === spPlaylist.id)){ sel.value = spPlaylist.id; delLoad(); }
   });
+  sp$('spRelLoad').addEventListener('click', relLoad);
+  sp$('spRelSel').addEventListener('change', () => { if(sp$('spRelSel').value) relLoad(); });
+  sp$('spRelFilter').addEventListener('input', relRender);
+  sp$('spRelGo').addEventListener('click', relGo);
+  sp$('spRelSuggest').addEventListener('click', relSuggest);
+  sp$('spRelNone').addEventListener('click', () => { relSel.clear(); relRender(); });
+  sp$('spRelUndo').addEventListener('click', relUndoLast);
   sp$('spMixSet').addEventListener('click', spMixSet); sp$('spMixSel').addEventListener('change', () => { sp$('spMixLink').value = ''; });
   sp$('spLogout').addEventListener('click', () => { if(confirm('Spotify-Verbindung auf diesem Gerät trennen? Die Playlist in Spotify bleibt erhalten.')) spLogout(); });
   sp$('spNew').addEventListener('click', () => {
@@ -1727,7 +1996,7 @@
         const n = (p.items && p.items.total) || (p.tracks && p.tracks.total);
         return `<option value="${escapeHtml(p.id)}" data-name="${escapeHtml(p.name || p.id).replace(/"/g, '&quot;')}">${escapeHtml(p.name || p.id)}${n != null ? ' (' + n + ' Songs)' : ''}</option>`;
       }).join('');
-      ['spHostSel', 'spMixSel', 'spDelSel'].forEach(id => {
+      ['spHostSel', 'spMixSel', 'spDelSel', 'spRelSel'].forEach(id => {
         const sel = sp$(id), old = sel.value;
         sel.innerHTML = '<option value="">– ' + (id === 'spMixSel' ? 'Playlist vom Geburtstagskind wählen' : 'Playlist wählen') + ' –</option>' + opts;
         sel.value = old && list.some(p => p.id === old) ? old : '';
