@@ -283,10 +283,10 @@
   body.wunschzeit .stage{ display:none; }
   .poster text{ text-anchor:middle; fill:var(--text); }
   .poster .spin{ animation:spin 12s linear infinite; transform-origin:1000px 1125px; }
-  /* Text steht oben und unten auf der Platte: stehen bleiben, rausdrehen, der andere dreht sich rein */
-  .poster .turn{ fill:var(--text); text-anchor:middle; animation:turn 24s ease-in-out infinite; transform-origin:1000px 1125px; }
+  /* Text steht oben und unten auf der Platte und dreht sich langsam durch */
+  .poster .turn{ fill:var(--text); text-anchor:middle; animation:turn 40s linear infinite; transform-origin:1000px 1125px; }
   body.paused .turn{ animation-play-state:paused; }
-  @keyframes turn{ 0%, 34%{ transform:rotate(0deg); } 50%, 84%{ transform:rotate(180deg); } 100%{ transform:rotate(360deg); } }
+  @keyframes turn{ to{ transform:rotate(360deg); } }
   .poster .ring.in{ animation:ringIn 1.3s cubic-bezier(.2,.8,.2,1) both; transform-origin:1000px 1125px; }
   @keyframes ringIn{ from{ transform:rotate(-55deg); opacity:0; } to{ transform:none; opacity:1; } }
 
