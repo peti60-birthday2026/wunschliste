@@ -478,6 +478,12 @@
     <input id="limitInput" type="number" min="1" max="50" value="3">
     <button class="btn-small" id="saveLimitBtn">Speichern</button>
   </div>
+  <div class="limit-panel" id="modePanel" style="flex-wrap:wrap;">
+    <label>📺 Jetzt-läuft-Anzeige:</label>
+    <button class="btn-small secondary" data-mode="normal" aria-pressed="false">Normal</button>
+    <button class="btn-small secondary" data-mode="wunschzeit" aria-pressed="false">🎤 Freie Liedwunschzeit</button>
+    <div class="add-msg" id="modeMsg" style="flex-basis:100%;margin:0;"></div>
+  </div>
   <details class="add-panel" id="pinPanel">
     <summary>🔒 Admin-PIN ändern</summary>
     <div class="inner">
@@ -983,7 +989,36 @@
       onReady: checkPersistence
     });
     spHostStatus();
+    modeWatch();
   }
+
+  // ---------- Jetzt-läuft-Anzeige umschalten ----------
+  const MODE_CH = CHANNEL_NAME + ':anzeige';
+  const MODE_NAMES = { normal: 'Normal', wunschzeit: 'Freie Liedwunschzeit' };
+  const modeMsg = (text, cls) => { const el = document.getElementById('modeMsg'); el.textContent = text; el.className = 'add-msg' + (cls ? ' ' + cls : ''); };
+  const modeButtons = document.querySelectorAll('#modePanel [data-mode]');
+  function modeShow(mode){
+    modeButtons.forEach(b => {
+      const on = b.dataset.mode === mode;
+      b.classList.toggle('secondary', !on);
+      b.setAttribute('aria-pressed', on);
+    });
+  }
+  function modeWatch(){
+    modeShow('normal');
+    ably.channels.get(MODE_CH, { params: { rewind: '1' } }).subscribe('modus', (msg) => {
+      const mode = msg.data && MODE_NAMES[msg.data.mode] ? msg.data.mode : 'normal';
+      modeShow(mode);
+      modeMsg('Eingestellt: ' + MODE_NAMES[mode], 'ok');
+    });
+  }
+  modeButtons.forEach(b => b.addEventListener('click', () => {
+    if(!ably || ably.connection.state !== 'connected'){ modeMsg('Keine Verbindung, bitte gleich nochmal tippen.', 'err'); return; }
+    modeMsg('Schalte um …');
+    ably.channels.get(MODE_CH).publish('modus', { mode: b.dataset.mode, ts: Date.now() }, (err) => {
+      if(err) modeMsg('Umschalten hat nicht geklappt: ' + err.message, 'err');
+    });
+  }));
 
   // Ohne Channel Rule hebt Ably auch den gesicherten Stand nur 2 Minuten auf.
   // Kennt dieses Gerät Wünsche, kam beim Laden aber kein gespeicherter Stand an, fehlt die Regel.
