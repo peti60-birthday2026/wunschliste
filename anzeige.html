@@ -283,6 +283,10 @@
   body.wunschzeit .stage{ display:none; }
   .poster text{ text-anchor:middle; fill:var(--text); }
   .poster .spin{ animation:spin 12s linear infinite; transform-origin:1000px 1125px; }
+  /* Text steht oben und unten auf der Platte: stehen bleiben, rausdrehen, der andere dreht sich rein */
+  .poster .turn{ fill:var(--text); text-anchor:middle; animation:turn 24s ease-in-out infinite; transform-origin:1000px 1125px; }
+  body.paused .turn{ animation-play-state:paused; }
+  @keyframes turn{ 0%, 34%{ transform:rotate(0deg); } 50%, 84%{ transform:rotate(180deg); } 100%{ transform:rotate(360deg); } }
   .poster .ring.in{ animation:ringIn 1.3s cubic-bezier(.2,.8,.2,1) both; transform-origin:1000px 1125px; }
   @keyframes ringIn{ from{ transform:rotate(-55deg); opacity:0; } to{ transform:none; opacity:1; } }
 
@@ -403,7 +407,7 @@
   .conn.show{ display:block; }
 
   @media (prefers-reduced-motion: reduce){
-    .eq span, .cover .disc, .spin, .poster .ring.in{ animation:none; }
+    .eq span, .cover .disc, .spin, .poster .turn, .poster .ring.in{ animation:none; }
     .swap .cover, .swap .meta > *, .swap .idle-msg, .by.pop{ animation:none; }
   }
 </style>
@@ -448,8 +452,10 @@
   <circle cx="1000" cy="1125" r="188" fill="#f2b632"/>
   <text x="1000" y="1018" font-size="58" style="fill:var(--void)">Petra</text>
   <text x="1000" y="1102" font-size="88" style="fill:var(--void)">60</text>
-  <g class="ring" id="ringNow"></g>
-  <g class="ring" id="ringRecent"></g>
+  <g class="turn" id="turn">
+    <g id="ringSet"><g class="ring" id="ringNow"></g><g class="ring" id="ringRecent"></g></g>
+    <use href="#ringSet" transform="rotate(180 1000 1125)"/>
+  </g>
 </svg>
 
 <button class="gear" id="gear" title="Einstellungen">⚙</button>
@@ -708,6 +714,8 @@
     }else ringText(now, 438, 'Was wollt ihr hören?', 84, 48);
     if(list.length) ringText(old, 346, 'Zuletzt gespielt', 24, 24, '#ff8a5c');
     list.forEach((r, i) => ringText(old, [306, 267, 228][i], r.title, 32, 24));
+    const turn = $('turn'); // neuer Text beginnt immer oben
+    turn.style.animation = 'none'; void turn.getBoundingClientRect(); turn.style.animation = '';
     if(swap) [now, old].forEach(g => { g.classList.remove('in'); void g.getBoundingClientRect(); g.classList.add('in'); });
   }
   function setMode(mode){
