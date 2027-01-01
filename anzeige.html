@@ -283,12 +283,8 @@
   body.wunschzeit .stage{ display:none; }
   .poster text{ text-anchor:middle; fill:var(--text); }
   .poster .spin{ animation:spin 12s linear infinite; transform-origin:1000px 1125px; }
-  /* Text steht oben und unten auf der Platte und dreht sich langsam durch */
-  .poster .turn{ fill:var(--text); text-anchor:middle; animation:turn 40s linear infinite; transform-origin:1000px 1125px; }
-  body.paused .turn{ animation-play-state:paused; }
-  @keyframes turn{ to{ transform:rotate(360deg); } }
-  .poster .ring.in{ animation:ringIn 1.3s cubic-bezier(.2,.8,.2,1) both; transform-origin:1000px 1125px; }
-  @keyframes ringIn{ from{ transform:rotate(-55deg); opacity:0; } to{ transform:none; opacity:1; } }
+  /* Text steht oben und unten auf der Platte, gedreht wird in turnFrame() */
+  .poster .turn{ transform-origin:1000px 1125px; will-change:transform; }
 
   /* Einrichtung */
   .setup{
@@ -407,7 +403,7 @@
   .conn.show{ display:block; }
 
   @media (prefers-reduced-motion: reduce){
-    .eq span, .cover .disc, .spin, .poster .turn, .poster .ring.in{ animation:none; }
+    .eq span, .cover .disc, .spin{ animation:none; }
     .swap .cover, .swap .meta > *, .swap .idle-msg, .by.pop{ animation:none; }
   }
 </style>
@@ -453,8 +449,8 @@
   <text x="1000" y="1018" font-size="58" style="fill:var(--void)">Petra</text>
   <text x="1000" y="1102" font-size="88" style="fill:var(--void)">60</text>
   <g class="turn" id="turn">
-    <g id="ringSet"><g class="ring" id="ringNow"></g><g class="ring" id="ringRecent"></g></g>
-    <use href="#ringSet" transform="rotate(180 1000 1125)"/>
+    <g id="half0"></g>
+    <g transform="rotate(180 1000 1125)"><g id="half1"></g></g>
   </g>
 </svg>
 
@@ -693,37 +689,68 @@
     while(t.length > 3 && width(t) > max) t = t.slice(0, -2).trim() + '…';
     tp.textContent = t;
     el.setAttribute('font-size', size);
+    return measure(t, size) / r / 2 * 180 / Math.PI; // halbe Breite in Grad
   }
   const measureCtx = document.createElement('canvas').getContext('2d');
   function measure(s, size){ measureCtx.font = size + "px Caprasimo, 'Cooper Black', serif"; return measureCtx.measureText(s).width; }
-  let ringKey = '';
-  function renderRings(){
-    if(!document.body.classList.contains('wunschzeit')){ ringKey = ''; return; }
+  // Zwei Texthälften, oben und unten auf der Platte. Beim Liedwechsel dreht sich der alte Text erst raus:
+  // Eine Hälfte bekommt den neuen Text nur, während sie unten ganz verdeckt ist.
+  const SLOW = 9, FAST = 105; // Grad pro Sekunde
+  const halves = [{ el: $('half0'), offset: 0 }, { el: $('half1'), offset: 180 }].map(h => Object.assign(h, { song: null, width: 0 }));
+  const calm = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let want = null, wantKey = '', angle = 0, speed = SLOW, lastFrame = 0;
+  const angleOf = (h) => ((angle + h.offset + 180) % 360 + 360) % 360 - 180; // 0 = oben, negativ = links
+  function fillHalf(h){
+    h.el.innerHTML = '';
+    h.el.appendChild(want.g.cloneNode(true));
+    h.song = want.song; h.width = want.width;
+  }
+  function renderRings(force){
+    if(!document.body.classList.contains('wunschzeit')){ want = null; wantKey = ''; return; }
     const list = recent.filter(r => r.id !== shownId).slice(0, 3);
     const paused = !!playback && !playback.playing;
-    const key = JSON.stringify([shownId, paused, list.map(r => r.id)]);
-    if(key === ringKey) return;
-    const swap = !ringKey || JSON.parse(ringKey)[0] !== shownId;
-    ringKey = key;
-    const now = $('ringNow'), old = $('ringRecent');
-    now.innerHTML = old.innerHTML = '';
+    const song = JSON.stringify([shownId, list.map(r => r.id)]), key = song + paused;
+    if(key === wantKey && !force) return;
+    const first = !want;
+    const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+    const w = [];
     if(playback){
-      ringText(now, 514, paused ? 'Pausiert' : '♪ Jetzt läuft ♪', 26, 26, 'var(--gold)');
-      ringText(now, 438, playback.title, 84, 48);
-      ringText(now, 384, playback.artists.join(', '), 42, 28, 'var(--gold)');
-    }else ringText(now, 438, 'Was wollt ihr hören?', 84, 48);
-    if(list.length) ringText(old, 346, 'Zuletzt gespielt', 24, 24, '#ff8a5c');
-    list.forEach((r, i) => ringText(old, [306, 267, 228][i], r.title, 32, 24));
-    const turn = $('turn'); // neuer Text beginnt immer oben
-    turn.style.animation = 'none'; void turn.getBoundingClientRect(); turn.style.animation = '';
-    if(swap) [now, old].forEach(g => { g.classList.remove('in'); void g.getBoundingClientRect(); g.classList.add('in'); });
+      w.push(ringText(g, 514, paused ? 'Pausiert' : '♪ Jetzt läuft ♪', 26, 26, 'var(--gold)'));
+      w.push(ringText(g, 438, playback.title, 84, 48));
+      w.push(ringText(g, 384, playback.artists.join(', '), 42, 28, 'var(--gold)'));
+    }else w.push(ringText(g, 438, 'Was wollt ihr hören?', 84, 48));
+    if(list.length) w.push(ringText(g, 346, 'Zuletzt gespielt', 24, 24, '#ff8a5c'));
+    list.forEach((r, i) => w.push(ringText(g, [306, 267, 228][i], r.title, 32, 24)));
+    want = { g, song, width: Math.max(...w) };
+    wantKey = key;
+    if(first){ angle = 0; speed = SLOW; }
+    // Gleiches Lied (z. B. nur Pause): sofort ändern. Neues Lied: wartet auf turnFrame().
+    halves.forEach(h => { if(first || calm || h.song === song) fillHalf(h); });
   }
+  function turnFrame(now){
+    requestAnimationFrame(turnFrame);
+    const dt = Math.min(50, now - lastFrame) / 1000;
+    lastFrame = now;
+    if(!want || calm) return;
+    halves.forEach(h => {
+      if(h.song !== want.song && Math.abs(angleOf(h)) > 92 + Math.max(h.width, want.width)) fillHalf(h);
+    });
+    const fresh = halves.filter(h => h.song === want.song).map(angleOf);
+    let target = SLOW;
+    // schnell, bis der neue Text fast oben ist (den Rest rollt die Platte aus)
+    if(fresh.length < 2 && !fresh.some(a => a > -35 && a < 90)) target = FAST;
+    else if(playback && !playback.playing && fresh.some(a => Math.abs(a) < 12)) target = 0; // Pause: lesbar stehen bleiben
+    speed += (target - speed) * (1 - Math.exp(-3 * dt));
+    angle = (angle + speed * dt) % 360;
+    $('turn').style.transform = 'rotate(' + angle.toFixed(3) + 'deg)';
+  }
+  requestAnimationFrame(turnFrame);
   function setMode(mode){
     document.body.classList.toggle('wunschzeit', mode === 'wunschzeit');
     store.set(K_MODE, mode);
     renderRings();
   }
-  if(document.fonts && document.fonts.load) document.fonts.load("40px Caprasimo").then(() => { ringKey = ''; renderRings(); }).catch(() => {});
+  if(document.fonts && document.fonts.load) document.fonts.load("40px Caprasimo").then(() => renderRings(true)).catch(() => {});
 
   // Fortschrittsbalken zwischen den Abfragen weiterlaufen lassen
   function tickProgress(){
